@@ -10,17 +10,19 @@ use diesel::{
   sql_types::{Array, BigInt, Bool, Integer, Nullable, Text},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl, pg::AsyncPgConnection};
+use diesel_ltree::Ltree;
 use lemmy_db_schema::{
   impls::discourse_import::{
-    create_imported_account, create_imported_bookmark, create_imported_comment,
-    create_imported_community, create_imported_community_tag, create_imported_multi_community,
-    create_imported_post, create_imported_private_message, create_imported_vote,
-    ensure_imported_private_message_notification, get_or_create_run, phase_completed, read_mapping,
-    record_mapping, set_run_status, store_run_report, update_phase,
+    ImportedDiscussionComment, ImportedDiscussionTopic,
+    completed_phase_report as read_completed_phase_report, create_imported_account,
+    create_imported_bookmark, create_imported_community, create_imported_community_tag,
+    create_imported_discussion_comments, create_imported_discussion_topics,
+    create_imported_multi_community, create_imported_private_message, create_imported_vote,
+    get_or_create_run, phase_completed, read_mapping, record_import_mappings, record_mapping,
+    set_run_status, store_run_report, update_imported_person_username, update_phase,
   },
   source::{
     actor_language::SiteLanguage,
-    comment::{Comment, CommentInsertForm},
     community::{Community, CommunityInsertForm},
     community_tag::{CommunityTag, CommunityTagInsertForm, PostCommunityTag},
     file::{FileObject, FileObjectInsertForm, FileReference, FileReferenceInsertForm},
@@ -30,7 +32,7 @@ use lemmy_db_schema::{
       MultiCommunity, MultiCommunityEntry, MultiCommunityEntryForm, MultiCommunityInsertForm,
     },
     person::{Person, PersonInsertForm},
-    post::{Post, PostInsertForm},
+    post::Post,
     private_message::PrivateMessageInsertForm,
     protected_media_reference::{ProtectedMediaReference, ProtectedMediaReferenceInsertForm},
   },
@@ -39,16 +41,14 @@ use lemmy_db_schema::{
 use lemmy_db_schema_file::{
   InstanceId,
   enums::TagColor,
-  newtypes::{
-    CommentId, CommunityId, LocalSiteId, MultiCommunityId, PostId, PrivateMessageId, SiteId,
-  },
+  newtypes::{CommunityId, LocalSiteId, MultiCommunityId, PostId, PrivateMessageId, SiteId},
 };
 use lemmy_diesel_utils::{
   connection::{DbPool, build_db_pool, get_conn},
   dburl::DbUrl,
   traits::Crud,
 };
-use lemmy_utils::{settings::SETTINGS, utils::validation::is_valid_local_actor_name};
+use lemmy_utils::settings::SETTINGS;
 use serde::Serialize;
 use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::{Digest as Sha2Digest, Sha256};
@@ -87,6 +87,25 @@ pub struct AccountImportReport {
   pub conflicts: Vec<String>,
 }
 
+pub async fn completed_phase_report(
+  site_id: i32,
+  source_fingerprint: &str,
+  phase: &str,
+  report_key: &str,
+) -> Result<Option<serde_json::Value>> {
+  let target_pool = build_db_pool().map_err(convert_lemmy_error)?;
+  let pool = &mut DbPool::Pool(&target_pool);
+  read_completed_phase_report(
+    pool,
+    LocalSiteId(site_id),
+    source_fingerprint,
+    phase,
+    report_key,
+  )
+  .await
+  .map_err(convert_lemmy_error)
+}
+
 #[derive(Serialize)]
 pub struct AccountConflictPreviewReport {
   pub target_site_id: i32,
@@ -101,9 +120,7 @@ pub struct AccountConflictPreviewReport {
 pub struct AccountIdentityConflict {
   pub source_user_id: i32,
   pub source_username: String,
-  pub normalized_username: String,
   pub username_collision: bool,
-  pub username_alias_collision: bool,
   pub resolved_username: Option<String>,
   pub source_email: Option<String>,
   pub email_collision: bool,
@@ -151,10 +168,14 @@ pub struct CategoryImportReport {
 pub struct DiscussionImportReport {
   pub target_site_id: i32,
   pub source_fingerprint_sha256: String,
+  pub importer_revision: u32,
   pub source_post_count: usize,
   pub imported_topic_count: usize,
   pub imported_reply_count: usize,
   pub resumed_object_count: usize,
+  pub system_author_post_count: usize,
+  pub skipped_deleted_category_post_count: usize,
+  pub reparented_source_post_count: usize,
   pub unresolved_source_post_ids: Vec<i32>,
   pub historical_polls: Vec<HistoricalPollReport>,
   pub import_run_status: &'static str,
@@ -174,6 +195,8 @@ pub struct PrivateMessageImportReport {
   pub unresolved_chat_message_ids: Vec<i64>,
   pub source_chat_messages_with_attachments: usize,
   pub source_chat_messages_with_structured_blocks: usize,
+  pub system_sender_message_count: usize,
+  pub unmapped_source_participant_count: usize,
   pub warnings: Vec<String>,
   pub import_run_status: &'static str,
 }
@@ -191,7 +214,9 @@ pub struct LegacyUrlExportReport {
 pub struct InteractionImportReport {
   pub target_site_id: i32,
   pub source_fingerprint_sha256: String,
+  pub importer_revision: u32,
   pub source_active_like_count: usize,
+  pub skipped_deleted_category_like_count: usize,
   pub imported_vote_count: usize,
   pub resumed_vote_count: usize,
   pub source_bookmark_count: usize,
@@ -199,6 +224,11 @@ pub struct InteractionImportReport {
   pub resumed_bookmark_count: usize,
   pub unsupported_bookmark_count: usize,
   pub unsupported_action_count: usize,
+  pub skipped_deleted_category_bookmark_count: usize,
+  pub skipped_unmapped_actor_like_ids: Vec<i64>,
+  pub skipped_unmapped_actor_bookmark_ids: Vec<i64>,
+  pub unresolved_like_action_ids: Vec<i64>,
+  pub unresolved_bookmark_ids: Vec<i64>,
   pub unresolved_interaction_ids: Vec<i64>,
   pub import_run_status: &'static str,
 }
@@ -349,6 +379,8 @@ struct TargetSite {
   site_id: i32,
   #[diesel(sql_type = Integer)]
   instance_id: i32,
+  #[diesel(sql_type = Integer)]
+  system_account: i32,
   #[diesel(sql_type = Text)]
   hostname: String,
   #[diesel(sql_type = Bool)]
@@ -391,6 +423,66 @@ struct Creator {
   person_id: i32,
 }
 
+struct PendingDiscussionComment {
+  source_id: i32,
+  topic_id: i32,
+  parent_source_id: Option<i32>,
+  creator_id: i32,
+  post_id: Option<i32>,
+  community_id: i32,
+  content: String,
+  published_at: DateTime<Utc>,
+  updated_at: Option<DateTime<Utc>>,
+  deleted: bool,
+  ap_id: String,
+}
+
+struct PendingDiscussionTopic {
+  source_topic_id: i32,
+  source_post_id: i32,
+  name: String,
+  creator_id: i32,
+  community_id: i32,
+  body: String,
+  locked: bool,
+  published_at: DateTime<Utc>,
+  updated_at: Option<DateTime<Utc>>,
+  deleted: bool,
+  ap_id: String,
+}
+
+fn resolve_importable_parent_source_id(
+  topic_id: i32,
+  reply_to_post_number: Option<i32>,
+  source_posts_by_location: &HashMap<(i32, i32), SourceDiscussionParent>,
+) -> Option<i32> {
+  let mut post_number = reply_to_post_number.unwrap_or(1);
+  let mut visited = HashSet::new();
+  while post_number > 1 {
+    let parent = source_posts_by_location.get(&(topic_id, post_number))?;
+    if parent.post_number == 1 || matches!(parent.post_type, 1 | 2) {
+      return Some(parent.id);
+    }
+    if !visited.insert(parent.id) {
+      return None;
+    }
+    post_number = parent.reply_to_post_number.unwrap_or(1);
+  }
+  None
+}
+
+#[derive(QueryableByName)]
+struct TargetDiscussionPostState {
+  #[diesel(sql_type = Integer)]
+  id: i32,
+  #[diesel(sql_type = Integer)]
+  creator_id: i32,
+  #[diesel(sql_type = Integer)]
+  community_id: i32,
+  #[diesel(sql_type = Nullable<Integer>)]
+  origin_local_site_id: Option<i32>,
+}
+
 #[derive(QueryableByName)]
 struct SourceDiscussionPost {
   #[diesel(sql_type = Integer)]
@@ -411,6 +503,8 @@ struct SourceDiscussionPost {
   updated_at: Option<DateTime<Utc>>,
   #[diesel(sql_type = Bool)]
   deleted: bool,
+  #[diesel(sql_type = Bool)]
+  topic_deleted: bool,
   #[diesel(sql_type = Nullable<Text>)]
   title: Option<String>,
   #[diesel(sql_type = Nullable<Integer>)]
@@ -433,8 +527,6 @@ struct SourceDiscussionRelation {
   post_number: i32,
   #[diesel(sql_type = Nullable<Integer>)]
   reply_to_post_number: Option<i32>,
-  #[diesel(sql_type = Nullable<Integer>)]
-  parent_source_post_id: Option<i32>,
 }
 
 #[derive(QueryableByName)]
@@ -500,41 +592,28 @@ pub async fn preview_account_conflicts(
       last_id = identity.id;
       source_user_count += 1;
       if let Some(run) = &run
-        && let Some(target_id) = read_mapping(pool, run.id, "user", &identity.id.to_string())
+        && read_mapping(pool, run.id, "user", &identity.id.to_string())
           .await
           .map_err(convert_lemmy_error)?
+          .is_some()
       {
-        reserved_names.insert(read_mapped_person_name(pool, target_id).await?);
+        reserved_names.insert(username_reservation_key(&identity.username));
         continue;
       }
 
-      let normalized_username = normalize_username(&identity.username, identity.id);
+      let source_username = identity.username.clone();
       let username_collision =
-        username_taken(pool, site_id, &normalized_username, &reserved_names).await?;
-      let mut username_alias_collision = false;
-      let resolved_username = if username_collision {
-        match conflict_policy {
-          AccountConflictPolicy::Report | AccountConflictPolicy::Skip => None,
-          AccountConflictPolicy::Rename => {
-            let alias = renamed_username(&normalized_username, identity.id)?;
-            username_alias_collision =
-              username_taken(pool, site_id, &alias, &reserved_names).await?;
-            (!username_alias_collision).then_some(alias)
-          }
-        }
-      } else {
-        Some(normalized_username.clone())
-      };
+        username_taken(pool, site_id, &source_username, &reserved_names).await?;
+      let resolved_username = (!username_collision).then_some(source_username.clone());
       if let Some(name) = &resolved_username {
-        reserved_names.insert(name.clone());
+        reserved_names.insert(username_reservation_key(name));
       }
       let email_collision = match identity.email.as_deref() {
         Some(email) => email_taken(pool, site_id, email).await?,
         None => false,
       };
-      let blocks_import = username_alias_collision
-        || ((username_collision || email_collision)
-          && !matches!(conflict_policy, AccountConflictPolicy::Rename));
+      let blocks_import = username_collision
+        || (email_collision && !matches!(conflict_policy, AccountConflictPolicy::Rename));
       if blocks_import {
         unresolved_conflict_count += 1;
       }
@@ -542,9 +621,7 @@ pub async fn preview_account_conflicts(
         conflicts.push(AccountIdentityConflict {
           source_user_id: identity.id,
           source_username: identity.username,
-          normalized_username,
           username_collision,
-          username_alias_collision,
           resolved_username,
           source_email: identity.email.clone(),
           email_collision,
@@ -723,7 +800,18 @@ pub async fn import_accounts(
         .await
         .map_err(convert_lemmy_error)?
       {
-        reserved_names.insert(read_mapped_person_name(pool, target_id).await?);
+        let current_username = read_mapped_person_name(pool, target_id).await?;
+        if current_username != user.username {
+          update_mapped_person_username(
+            pool,
+            site_id,
+            target_id,
+            &user.username,
+            &protocol_and_hostname,
+          )
+          .await?;
+        }
+        reserved_names.insert(username_reservation_key(&user.username));
         report.resumed_user_count += 1;
         update_phase(
           pool,
@@ -738,16 +826,7 @@ pub async fn import_accounts(
         .map_err(convert_lemmy_error)?;
         continue;
       }
-      let normalized = normalize_username(&user.username, user.id);
-      let candidate = match resolve_username(
-        pool,
-        site_id,
-        &normalized,
-        user.id,
-        conflict_policy,
-        &mut reserved_names,
-      )
-      .await?
+      let candidate = match resolve_username(pool, site_id, &user.username, &reserved_names).await?
       {
         Some(name) => name,
         None => {
@@ -850,7 +929,7 @@ pub async fn import_accounts(
       .await
       .map_err(convert_lemmy_error)
       .with_context(|| format!("failed to import Discourse user {}", user.id))?;
-      reserved_names.insert(candidate);
+      reserved_names.insert(username_reservation_key(&candidate));
       report.imported_user_count += 1;
       update_phase(
         pool,
@@ -868,6 +947,13 @@ pub async fn import_accounts(
   // dependent imports can then skip objects owned by those accounts.
   let had_unresolved_users =
     report.skipped_user_count > 0 && conflict_policy != AccountConflictPolicy::Skip;
+  report.import_run_status = if had_unresolved_users {
+    "failed"
+  } else if report.skipped_user_count > 0 {
+    "completed_with_skips"
+  } else {
+    "completed"
+  };
   update_phase(
     pool,
     run.id,
@@ -1141,6 +1227,7 @@ pub async fn import_categories(
     .map_err(convert_lemmy_error)?;
   }
   let unresolved = !report.unresolved_category_ids.is_empty();
+  report.import_run_status = if unresolved { "failed" } else { "completed" };
   update_phase(
     pool,
     run.id,
@@ -1227,24 +1314,100 @@ pub async fn import_discussions(
   let mut report = DiscussionImportReport {
     target_site_id: site_id.0,
     source_fingerprint_sha256: source_fingerprint.to_string(),
+    importer_revision: 3,
     source_post_count: 0,
     imported_topic_count: 0,
     imported_reply_count: 0,
     resumed_object_count: 0,
+    system_author_post_count: 0,
+    skipped_deleted_category_post_count: 0,
+    reparented_source_post_count: 0,
     unresolved_source_post_ids: Vec::new(),
     historical_polls: Vec::new(),
     import_run_status: "running",
   };
+  // Cache stable source mappings for the whole phase. Per-post point queries
+  // otherwise turn a large import into thousands of serialized DB round trips.
+  let user_mappings = load_import_mapping_cache(pool, run.id, "user").await?;
+  let category_mappings = load_import_mapping_cache(pool, run.id, "category_community").await?;
+  let mut topic_mappings = load_import_mapping_cache(pool, run.id, "topic").await?;
+  let mut post_mappings = load_import_mapping_cache(pool, run.id, "source_discussion_post").await?;
+  let topic_target_ids = topic_mappings
+    .values()
+    .filter_map(|target_id| i32::try_from(*target_id).ok())
+    .collect::<Vec<_>>();
+  let topic_target_states = if topic_target_ids.is_empty() {
+    Vec::new()
+  } else {
+    diesel::sql_query(
+      "SELECT id, creator_id, community_id, origin_local_site_id FROM post \
+       WHERE id = ANY($1)",
+    )
+    .bind::<Array<Integer>, _>(&topic_target_ids)
+    .load::<TargetDiscussionPostState>(&mut get_conn(pool).await?)
+    .await
+    .context("failed to preload imported discussion starter ownership")?
+  };
+  let mut topic_target_states = topic_target_states
+    .into_iter()
+    .map(|state| (state.id, state))
+    .collect::<HashMap<_, _>>();
+  let source_parent_rows = diesel::sql_query(
+    "SELECT id, topic_id, post_number, post_type, reply_to_post_number FROM posts",
+  )
+  .load::<SourceDiscussionParent>(&mut source)
+  .await
+  .context("failed to preload Discourse reply parent locations")?;
+  let source_reply_ids = source_parent_rows
+    .iter()
+    .filter(|post| post.post_number > 1 && matches!(post.post_type, 1 | 2))
+    .map(|post| post.id.to_string())
+    .collect::<Vec<_>>();
+  let source_parent_ids = source_parent_rows
+    .into_iter()
+    .map(|post| ((post.topic_id, post.post_number), post))
+    .collect::<HashMap<_, _>>();
+  let mut comment_paths = HashMap::<i32, Ltree>::new();
+  if !source_reply_ids.is_empty() {
+    let paths = diesel::sql_query(
+      "SELECT m.source_id, c.path::text AS path FROM discourse_import_mapping m \
+       JOIN comment c ON c.id = m.target_id \
+       WHERE m.run_id = $1 AND m.entity_type = 'source_discussion_post' \
+         AND m.source_id = ANY($2)",
+    )
+    .bind::<BigInt, _>(run.id)
+    .bind::<Array<Text>, _>(&source_reply_ids)
+    .load::<SourceCommentPath>(&mut get_conn(pool).await?)
+    .await
+    .context("failed to preload imported reply paths")?;
+    for path in paths {
+      if let Ok(source_id) = path.source_id.parse::<i32>() {
+        comment_paths.insert(source_id, Ltree(path.path));
+      }
+    }
+  }
   let mut last_topic = 0_i32;
   let mut last_number = 0_i32;
+  report.skipped_deleted_category_post_count = diesel::sql_query(
+    "SELECT COUNT(*) AS count FROM posts p JOIN topics t ON t.id = p.topic_id \
+     WHERE t.archetype <> 'private_message' AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+       AND t.deleted_at IS NOT NULL AND NOT EXISTS ( \
+         SELECT 1 FROM categories c WHERE c.id = t.category_id)",
+  )
+  .get_result::<CountResult>(&mut source)
+  .await
+  .context("failed to count posts in deleted Discourse categories")?
+  .count as usize;
   loop {
     let batch = diesel::sql_query(
       "SELECT p.id, p.topic_id, p.post_number, p.reply_to_post_number, p.user_id, \
        COALESCE(p.raw, '') AS raw, p.created_at AT TIME ZONE 'UTC' AS created_at, \
        p.updated_at AT TIME ZONE 'UTC' AS updated_at, p.deleted_at IS NOT NULL AS deleted, \
+       t.deleted_at IS NOT NULL AS topic_deleted, \
        t.title, t.category_id, t.closed AS topic_closed \
        FROM posts p JOIN topics t ON t.id = p.topic_id \
-       WHERE t.archetype <> 'private_message' AND p.post_type = 1 \
+       WHERE t.archetype <> 'private_message' AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+         AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)) \
          AND (t.id > $1 OR (t.id = $1 AND p.post_number > $2)) \
        ORDER BY t.id, p.post_number LIMIT 500",
     )
@@ -1256,26 +1419,33 @@ pub async fn import_discussions(
     if batch.is_empty() {
       break;
     }
+    let batch_post_ids = batch.iter().map(|post| post.id).collect::<Vec<_>>();
+    let mut batch_polls = read_historical_polls_for_posts(&mut source, &batch_post_ids).await?;
+    let mut pending_comments = Vec::new();
+    let mut pending_topics = Vec::new();
+    let mut existing_root_mappings = Vec::new();
+    let mut deleted_topic_target_ids = Vec::new();
+    let mut deleted_reply_target_ids = Vec::new();
     for source_post in batch {
       last_topic = source_post.topic_id;
       last_number = source_post.post_number;
       report.source_post_count += 1;
-      let historical_polls = read_historical_polls(&mut source, source_post.id).await?;
+      let historical_polls = batch_polls.remove(&source_post.id).unwrap_or_default();
       let imported_content = append_historical_polls(&source_post.raw, &historical_polls);
       report.historical_polls.extend(historical_polls);
       let source_id = source_post.id.to_string();
-      let Some(source_user_id) = source_post.user_id else {
-        report.unresolved_source_post_ids.push(source_post.id);
-        continue;
-      };
-      let target_user_id = read_mapping(pool, run.id, "user", &source_user_id.to_string())
-        .await
-        .map_err(convert_lemmy_error)?;
-      let target_user_id = match target_user_id {
+      let source_deleted = source_post.deleted || source_post.topic_deleted;
+      let mapped_user_id = source_post
+        .user_id
+        .and_then(|source_user_id| user_mappings.get(&source_user_id.to_string()).copied());
+      let target_user_id = match mapped_user_id {
         Some(id) => lemmy_db_schema_file::PersonId(id as i32),
         None => {
-          report.unresolved_source_post_ids.push(source_post.id);
-          continue;
+          // Discourse system posts, deleted users, and null authors still
+          // contain real imported content. Preserve it with explicit system
+          // attribution instead of dropping the topic and all its replies.
+          report.system_author_post_count += 1;
+          lemmy_db_schema_file::PersonId(target_site.system_account)
         }
       };
       let source_category_id = match source_post.category_id {
@@ -1285,14 +1455,9 @@ pub async fn import_discussions(
           continue;
         }
       };
-      let target_community_id = read_mapping(
-        pool,
-        run.id,
-        "category_community",
-        &source_category_id.to_string(),
-      )
-      .await
-      .map_err(convert_lemmy_error)?;
+      let target_community_id = category_mappings
+        .get(&source_category_id.to_string())
+        .copied();
       let target_community_id = match target_community_id {
         Some(id) => CommunityId(id as i32),
         None => {
@@ -1302,33 +1467,45 @@ pub async fn import_discussions(
       };
 
       if source_post.post_number == 1 {
-        if let Some(target_id) =
-          read_mapping(pool, run.id, "topic", &source_post.topic_id.to_string())
-            .await
-            .map_err(convert_lemmy_error)?
+        if let Some(target_id) = topic_mappings
+          .get(&source_post.topic_id.to_string())
+          .copied()
         {
-          let target_post_id = PostId(target_id as i32);
-          let existing_post = Post::read(pool, target_post_id)
-            .await
-            .map_err(convert_lemmy_error)?;
-          if existing_post.creator_id != target_user_id
-            || existing_post.community_id != target_community_id
-            || existing_post.origin_local_site_id != Some(site_id)
+          let Ok(target_id_i32) = i32::try_from(target_id) else {
+            bail!(
+              "Discourse topic {} maps to an invalid post ID",
+              source_post.topic_id
+            );
+          };
+          let Some(existing_post) = topic_target_states.get(&target_id_i32) else {
+            bail!(
+              "Discourse topic {} maps to a missing target post",
+              source_post.topic_id
+            );
+          };
+          if existing_post.creator_id != target_user_id.0
+            || existing_post.community_id != target_community_id.0
+            || existing_post.origin_local_site_id != Some(site_id.0)
           {
             bail!(
               "Discourse topic {} maps to a post with conflicting ownership",
               source_post.topic_id
             );
           }
-          record_mapping(
-            pool,
-            run.id,
-            "source_discussion_post",
-            &source_id,
-            i64::from(target_id as i32),
-          )
-          .await
-          .map_err(convert_lemmy_error)?;
+          if source_deleted {
+            deleted_topic_target_ids.push(target_id_i32);
+          }
+          if let Some(existing_mapping) = post_mappings.get(&source_id) {
+            if *existing_mapping != target_id {
+              bail!(
+                "Discourse topic starter {} has a conflicting source mapping",
+                source_id
+              );
+            }
+          } else {
+            existing_root_mappings.push((source_id.clone(), target_id));
+          }
+          post_mappings.insert(source_id.clone(), target_id);
           report.resumed_object_count += 1;
           continue;
         }
@@ -1338,129 +1515,252 @@ pub async fn import_discussions(
           "topic",
           i64::from(source_post.topic_id),
         )?;
-        let mut form = PostInsertForm::new(
-          source_post
+        pending_topics.push(PendingDiscussionTopic {
+          source_topic_id: source_post.topic_id,
+          source_post_id: source_post.id,
+          name: source_post
             .title
             .clone()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| format!("Untitled topic {}", source_post.topic_id)),
-          target_user_id,
-          target_community_id,
-        );
-        form.body = Some(imported_content.clone());
-        form.locked = source_post.topic_closed;
-        form.published_at = Some(source_post.created_at);
-        form.updated_at = source_post.updated_at;
-        form.deleted = Some(source_post.deleted);
-        form.ap_id = Some(ap_id);
-        form.local = Some(true);
-        form.origin_local_site_id = Some(site_id);
-        create_imported_post(
-          pool,
-          run.id,
-          &source_post.topic_id.to_string(),
-          &source_id,
-          site_id,
-          &form,
-        )
-        .await
-        .map_err(convert_lemmy_error)
-        .with_context(|| format!("failed to import Discourse topic {}", source_post.topic_id))?;
-        report.imported_topic_count += 1;
+          creator_id: target_user_id.0,
+          community_id: target_community_id.0,
+          body: imported_content,
+          locked: source_post.topic_closed.unwrap_or(false),
+          published_at: source_post.created_at,
+          updated_at: source_post.updated_at,
+          deleted: source_deleted,
+          ap_id: ap_id.to_string(),
+        });
+        continue;
       } else {
-        let target_post_id =
-          match read_mapping(pool, run.id, "topic", &source_post.topic_id.to_string())
-            .await
-            .map_err(convert_lemmy_error)?
-          {
-            Some(id) => PostId(id as i32),
-            None => {
-              report.unresolved_source_post_ids.push(source_post.id);
-              continue;
-            }
-          };
-        if read_mapping(pool, run.id, "source_discussion_post", &source_id)
-          .await
-          .map_err(convert_lemmy_error)?
-          .is_some()
-        {
+        if let Some(target_comment_id) = post_mappings.get(&source_id).copied() {
+          if source_deleted {
+            deleted_reply_target_ids.push(target_comment_id as i32);
+          }
           report.resumed_object_count += 1;
           continue;
         }
-        let parent = if source_post.reply_to_post_number.unwrap_or(1) <= 1 {
-          None
-        } else {
-          let parent =
-            diesel::sql_query("SELECT id FROM posts WHERE topic_id = $1 AND post_number = $2")
-              .bind::<Integer, _>(source_post.topic_id)
-              .bind::<Integer, _>(source_post.reply_to_post_number.unwrap_or_default())
-              .get_result::<SourceParent>(&mut source)
-              .await
-              .optional()
-              .context("failed to resolve a Discourse reply parent")?;
-          let Some(parent) = parent else {
-            report.unresolved_source_post_ids.push(source_post.id);
-            continue;
-          };
-          let Some(target_parent_id) = read_mapping(
-            pool,
-            run.id,
-            "source_discussion_post",
-            &parent.id.to_string(),
-          )
-          .await
-          .map_err(convert_lemmy_error)?
-          else {
-            report.unresolved_source_post_ids.push(source_post.id);
-            continue;
-          };
-          Some(
-            Comment::read(pool, CommentId(target_parent_id as i32))
-              .await
-              .map_err(convert_lemmy_error)?,
-          )
-        };
+        let requested_parent_number = source_post.reply_to_post_number.unwrap_or(1);
+        let parent_source_id = resolve_importable_parent_source_id(
+          source_post.topic_id,
+          source_post.reply_to_post_number,
+          &source_parent_ids,
+        );
+        if requested_parent_number > 1 && parent_source_id.is_none() {
+          report.reparented_source_post_count += 1;
+        }
         let ap_id = imported_object_ap_id(
           &protocol_and_hostname,
           source_fingerprint,
           "reply",
           i64::from(source_post.id),
         )?;
-        let mut form = CommentInsertForm::new(
-          target_user_id,
-          target_post_id,
-          target_community_id,
-          imported_content,
-        );
-        form.published_at = Some(source_post.created_at);
-        form.updated_at = source_post.updated_at;
-        form.deleted = Some(source_post.deleted);
-        form.ap_id = Some(ap_id);
-        form.local = Some(true);
-        form.origin_local_site_id = Some(site_id);
-        let parent_path = parent.as_ref().map(|comment| &comment.path);
-        create_imported_comment(pool, run.id, &source_id, site_id, &form, parent_path)
-          .await
-          .map_err(convert_lemmy_error)
-          .with_context(|| format!("failed to import Discourse reply {}", source_post.id))?;
-        report.imported_reply_count += 1;
+        pending_comments.push(PendingDiscussionComment {
+          source_id: source_post.id,
+          topic_id: source_post.topic_id,
+          parent_source_id,
+          creator_id: target_user_id.0,
+          post_id: None,
+          community_id: target_community_id.0,
+          content: imported_content,
+          published_at: source_post.created_at,
+          updated_at: source_post.updated_at,
+          deleted: source_deleted,
+          ap_id: ap_id.to_string(),
+        });
       }
-      update_phase(
+    }
+
+    if !pending_topics.is_empty() {
+      let pending_topic_states = pending_topics
+        .iter()
+        .map(|topic| {
+          (
+            topic.source_topic_id,
+            (topic.creator_id, topic.community_id),
+          )
+        })
+        .collect::<HashMap<_, _>>();
+      let insert_rows = pending_topics
+        .iter()
+        .map(|topic| ImportedDiscussionTopic {
+          source_topic_id: topic.source_topic_id.to_string(),
+          source_post_id: topic.source_post_id.to_string(),
+          name: topic.name.clone(),
+          creator_id: topic.creator_id,
+          community_id: topic.community_id,
+          body: topic.body.clone(),
+          locked: topic.locked,
+          published_at: topic.published_at,
+          updated_at: topic.updated_at,
+          deleted: topic.deleted,
+          ap_id: topic.ap_id.clone(),
+        })
+        .collect::<Vec<_>>();
+      let imported = create_imported_discussion_topics(pool, run.id, site_id, &insert_rows)
+        .await
+        .map_err(convert_lemmy_error)
+        .context("failed to batch import Discourse topics")?;
+      for target in imported {
+        let source_topic_id = target
+          .source_topic_id
+          .parse::<i32>()
+          .context("batch topic mapping returned an invalid source ID")?;
+        let source_post_id = target
+          .source_post_id
+          .parse::<i32>()
+          .context("batch topic mapping returned an invalid starter ID")?;
+        let target_id = i64::from(target.target_id);
+        topic_mappings.insert(source_topic_id.to_string(), target_id);
+        post_mappings.insert(source_post_id.to_string(), target_id);
+        if let Some((creator_id, community_id)) = pending_topic_states.get(&source_topic_id) {
+          topic_target_states.insert(
+            target.target_id,
+            TargetDiscussionPostState {
+              id: target.target_id,
+              creator_id: *creator_id,
+              community_id: *community_id,
+              origin_local_site_id: Some(site_id.0),
+            },
+          );
+        }
+      }
+      report.imported_topic_count += pending_topics.len();
+    }
+
+    if !existing_root_mappings.is_empty() {
+      let (source_ids, target_ids): (Vec<_>, Vec<_>) = existing_root_mappings.into_iter().unzip();
+      record_import_mappings(
         pool,
         run.id,
-        "discussions",
-        Some(&source_id),
-        "running",
-        (report.imported_topic_count + report.imported_reply_count + report.resumed_object_count)
-          as i64,
+        "source_discussion_post",
+        &source_ids,
+        &target_ids,
       )
       .await
       .map_err(convert_lemmy_error)?;
     }
+    if !deleted_topic_target_ids.is_empty() {
+      deleted_topic_target_ids.sort_unstable();
+      deleted_topic_target_ids.dedup();
+      diesel::sql_query(
+        "UPDATE post SET deleted = TRUE WHERE id = ANY($1) AND origin_local_site_id = $2",
+      )
+      .bind::<Array<Integer>, _>(&deleted_topic_target_ids)
+      .bind::<Integer, _>(site_id.0)
+      .execute(&mut get_conn(pool).await?)
+      .await
+      .context("failed to preserve deleted Discourse topic state")?;
+    }
+    if !deleted_reply_target_ids.is_empty() {
+      deleted_reply_target_ids.sort_unstable();
+      deleted_reply_target_ids.dedup();
+      diesel::sql_query(
+        "UPDATE comment SET deleted = TRUE WHERE id = ANY($1) AND origin_local_site_id = $2",
+      )
+      .bind::<Array<Integer>, _>(&deleted_reply_target_ids)
+      .bind::<Integer, _>(site_id.0)
+      .execute(&mut get_conn(pool).await?)
+      .await
+      .context("failed to preserve deleted Discourse reply state")?;
+    }
+
+    let mut comments_with_target_post = Vec::with_capacity(pending_comments.len());
+    for mut pending in pending_comments {
+      let Some(target_id) = topic_mappings.get(&pending.topic_id.to_string()).copied() else {
+        report.unresolved_source_post_ids.push(pending.source_id);
+        continue;
+      };
+      let Ok(target_post_id) = i32::try_from(target_id) else {
+        report.unresolved_source_post_ids.push(pending.source_id);
+        continue;
+      };
+      pending.post_id = Some(target_post_id);
+      comments_with_target_post.push(pending);
+    }
+    let mut pending_comments = comments_with_target_post;
+
+    while !pending_comments.is_empty() {
+      let mut ready = Vec::new();
+      let mut waiting = Vec::new();
+      for pending in pending_comments {
+        let parent_path = match pending.parent_source_id {
+          Some(parent_id)
+            if post_mappings.contains_key(&parent_id.to_string())
+              && comment_paths.contains_key(&parent_id) =>
+          {
+            comment_paths.get(&parent_id).map(|path| path.0.clone())
+          }
+          Some(_) => {
+            waiting.push(pending);
+            continue;
+          }
+          None => None,
+        };
+        ready.push((pending, parent_path));
+      }
+      if ready.is_empty() {
+        report
+          .unresolved_source_post_ids
+          .extend(waiting.into_iter().map(|pending| pending.source_id));
+        break;
+      }
+      let insert_rows = ready
+        .iter()
+        .map(|(pending, parent_path)| ImportedDiscussionComment {
+          source_id: pending.source_id.to_string(),
+          creator_id: pending.creator_id,
+          post_id: pending
+            .post_id
+            .expect("target post is resolved before reply insertion"),
+          community_id: pending.community_id,
+          content: pending.content.clone(),
+          published_at: pending.published_at,
+          updated_at: pending.updated_at,
+          deleted: pending.deleted,
+          ap_id: pending.ap_id.clone(),
+          parent_path: parent_path.clone(),
+        })
+        .collect::<Vec<_>>();
+      let imported = create_imported_discussion_comments(pool, run.id, site_id, &insert_rows)
+        .await
+        .map_err(convert_lemmy_error)
+        .context("failed to batch import Discourse replies")?;
+      for target in imported {
+        let source_id = target
+          .source_id
+          .parse::<i32>()
+          .context("batch reply mapping returned an invalid source ID")?;
+        post_mappings.insert(target.source_id, i64::from(target.target_id));
+        comment_paths.insert(source_id, Ltree(target.path));
+      }
+      report.imported_reply_count += ready.len();
+      pending_comments = waiting;
+    }
+    update_phase(
+      pool,
+      run.id,
+      "discussions",
+      Some(&format!("{}:{}", last_topic, last_number)),
+      "running",
+      (report.imported_topic_count + report.imported_reply_count + report.resumed_object_count)
+        as i64,
+    )
+    .await
+    .map_err(convert_lemmy_error)?;
   }
-  // A skipped or otherwise unmappable source post should be reported and later
-  // caught by validation, but must not prevent import-all from processing the
-  // remaining phases that can still be imported.
+  report.unresolved_source_post_ids.sort_unstable();
+  report.unresolved_source_post_ids.dedup();
+  let has_unresolved_posts = !report.unresolved_source_post_ids.is_empty();
+  report.import_run_status = if has_unresolved_posts
+    || report.skipped_deleted_category_post_count > 0
+    || report.reparented_source_post_count > 0
+  {
+    "completed_with_skips"
+  } else {
+    "completed"
+  };
   update_phase(
     pool,
     run.id,
@@ -1539,9 +1839,14 @@ pub async fn import_private_messages(
     unresolved_chat_message_ids: Vec::new(),
     source_chat_messages_with_attachments: 0,
     source_chat_messages_with_structured_blocks: 0,
+    system_sender_message_count: 0,
+    unmapped_source_participant_count: 0,
     warnings: Vec::new(),
     import_run_status: "running",
   };
+  let user_mappings = load_import_mapping_cache(pool, run.id, "user").await?;
+  let mut private_message_mappings =
+    load_import_mapping_cache(pool, run.id, "private_message").await?;
   let mut participant_cache: HashMap<i32, Vec<i32>> = HashMap::new();
   let mut last_source_post_id = 0_i32;
   loop {
@@ -1563,15 +1868,12 @@ pub async fn import_private_messages(
     for source_post in batch {
       last_source_post_id = source_post.id;
       report.source_pm_post_count += 1;
-      let Some(source_sender_id) = source_post.user_id else {
-        report.unresolved_source_pm_post_ids.push(source_post.id);
-        continue;
-      };
       let participants = if let Some(participants) = participant_cache.get(&source_post.topic_id) {
         participants.clone()
       } else {
         let participants = diesel::sql_query(
           "SELECT user_id FROM topic_allowed_users WHERE topic_id = $1 \
+           UNION SELECT user_id FROM topic_users WHERE topic_id = $1 \
            UNION SELECT user_id FROM posts WHERE topic_id = $1 AND user_id IS NOT NULL \
            ORDER BY user_id",
         )
@@ -1585,14 +1887,20 @@ pub async fn import_private_messages(
         participant_cache.insert(source_post.topic_id, participants.clone());
         participants
       };
-      let recipients = participants
+      let mut recipients = participants
         .iter()
         .copied()
-        .filter(|user_id| *user_id != source_sender_id)
+        .filter(|user_id| Some(*user_id) != source_post.user_id)
         .collect::<Vec<_>>();
       if recipients.is_empty() {
-        report.unresolved_source_pm_post_ids.push(source_post.id);
-        continue;
+        // When the author is unknown, all recorded participants remain valid
+        // recipients. For sender-only or empty rosters, preserve the message as
+        // a self-message; an empty roster is confined to the site system user.
+        recipients = if source_post.user_id.is_none() && !participants.is_empty() {
+          participants.clone()
+        } else {
+          vec![source_post.user_id.unwrap_or(-1)]
+        };
       }
       if participants.len() > 2
         && !report
@@ -1601,39 +1909,59 @@ pub async fn import_private_messages(
       {
         report.pairwise_group_topic_ids.push(source_post.topic_id);
       }
-      let sender = read_mapping(pool, run.id, "user", &source_sender_id.to_string())
-        .await
-        .map_err(convert_lemmy_error)?;
-      let Some(sender_id) = sender else {
-        report.unresolved_source_pm_post_ids.push(source_post.id);
-        continue;
-      };
+      let sender_id = imported_pm_person_id(
+        &user_mappings,
+        source_post.user_id,
+        target_site.system_account,
+      );
+      let sender_id = sender_id.unwrap_or_else(|| {
+        report.unmapped_source_participant_count += 1;
+        i64::from(target_site.system_account)
+      });
+      if source_post
+        .user_id
+        .is_none_or(|id| id <= 0 || !user_mappings.contains_key(&id.to_string()))
+      {
+        report.system_sender_message_count += 1;
+      }
       let sender_id = lemmy_db_schema_file::PersonId(sender_id as i32);
 
+      let mut mapped_recipients = Vec::new();
       for source_recipient_id in recipients {
-        let recipient = read_mapping(pool, run.id, "user", &source_recipient_id.to_string())
-          .await
-          .map_err(convert_lemmy_error)?;
-        let Some(recipient_id) = recipient else {
-          report.unresolved_source_pm_post_ids.push(source_post.id);
+        if let Some(recipient_id) = imported_pm_person_id(
+          &user_mappings,
+          Some(source_recipient_id),
+          target_site.system_account,
+        ) {
+          mapped_recipients.push((source_recipient_id, recipient_id));
+        } else {
+          report.unmapped_source_participant_count += 1;
+        }
+      }
+      if mapped_recipients.is_empty() {
+        let fallback_source_id = source_post
+          .user_id
+          .filter(|id| user_mappings.contains_key(&id.to_string()))
+          .unwrap_or(-1);
+        let fallback_target_id = imported_pm_person_id(
+          &user_mappings,
+          Some(fallback_source_id),
+          target_site.system_account,
+        )
+        .unwrap_or(i64::from(target_site.system_account));
+        mapped_recipients.push((fallback_source_id, fallback_target_id));
+      }
+      let mut imported_recipient_ids = HashSet::new();
+      for (source_recipient_id, recipient_id) in mapped_recipients {
+        if !imported_recipient_ids.insert(recipient_id) {
           continue;
-        };
+        }
         let target_recipient_id = lemmy_db_schema_file::PersonId(recipient_id as i32);
         let mapping_key = format!(
           "{}:{}:{}",
           source_post.topic_id, source_post.id, source_recipient_id
         );
-        if let Some(target_id) = read_mapping(pool, run.id, "private_message", &mapping_key)
-          .await
-          .map_err(convert_lemmy_error)?
-        {
-          ensure_imported_private_message_notification(
-            pool,
-            PrivateMessageId(target_id as i32),
-            true,
-          )
-          .await
-          .map_err(convert_lemmy_error)?;
+        if private_message_mappings.contains_key(&mapping_key) {
           report.resumed_pm_message_count += 1;
           continue;
         }
@@ -1651,7 +1979,7 @@ pub async fn import_private_messages(
         form.ap_id = Some(ap_id);
         form.local = Some(true);
         form.origin_local_site_id = Some(site_id);
-        create_imported_private_message(
+        let imported_message = create_imported_private_message(
           pool,
           run.id,
           &mapping_key,
@@ -1668,18 +1996,21 @@ pub async fn import_private_messages(
             source_post.id
           )
         })?;
+        private_message_mappings.insert(mapping_key, i64::from(imported_message.id.0));
         report.imported_pm_message_count += 1;
       }
-      update_phase(
-        pool,
-        run.id,
-        "private_messages",
-        Some(&source_post.id.to_string()),
-        "running",
-        (report.imported_pm_message_count + report.resumed_pm_message_count) as i64,
-      )
-      .await
-      .map_err(convert_lemmy_error)?;
+      if report.source_pm_post_count % 100 == 0 {
+        update_phase(
+          pool,
+          run.id,
+          "private_messages",
+          Some(&source_post.id.to_string()),
+          "running",
+          (report.imported_pm_message_count + report.resumed_pm_message_count) as i64,
+        )
+        .await
+        .map_err(convert_lemmy_error)?;
+      }
     }
   }
   let chat_tables = diesel::sql_query(
@@ -1731,10 +2062,6 @@ pub async fn import_private_messages(
         report.source_chat_messages_with_attachments += usize::from(chat_message.has_attachments);
         report.source_chat_messages_with_structured_blocks +=
           usize::from(chat_message.has_structured_blocks);
-        let Some(source_sender_id) = chat_message.user_id else {
-          report.unresolved_chat_message_ids.push(chat_message.id);
-          continue;
-        };
         let participants = if let Some(participants) =
           chat_participant_cache.get(&chat_message.direct_message_channel_id)
         {
@@ -1755,11 +2082,18 @@ pub async fn import_private_messages(
             .insert(chat_message.direct_message_channel_id, participants.clone());
           participants
         };
-        let recipients = participants
+        let mut recipients = participants
           .iter()
           .copied()
-          .filter(|user_id| *user_id != source_sender_id)
+          .filter(|user_id| Some(*user_id) != chat_message.user_id)
           .collect::<Vec<_>>();
+        if recipients.is_empty() {
+          recipients = if chat_message.user_id.is_none() && !participants.is_empty() {
+            participants.clone()
+          } else {
+            vec![chat_message.user_id.unwrap_or(-1)]
+          };
+        }
         if (chat_message.is_group || recipients.len() > 1)
           && !report
             .pairwise_group_chat_channel_ids
@@ -1773,22 +2107,51 @@ pub async fn import_private_messages(
           report.unresolved_chat_message_ids.push(chat_message.id);
           continue;
         }
-        let Some(sender_id) = read_mapping(pool, run.id, "user", &source_sender_id.to_string())
-          .await
-          .map_err(convert_lemmy_error)?
-        else {
-          report.unresolved_chat_message_ids.push(chat_message.id);
-          continue;
-        };
+        let sender_id = imported_pm_person_id(
+          &user_mappings,
+          chat_message.user_id,
+          target_site.system_account,
+        )
+        .unwrap_or_else(|| {
+          report.unmapped_source_participant_count += 1;
+          i64::from(target_site.system_account)
+        });
+        if chat_message
+          .user_id
+          .is_none_or(|id| id <= 0 || !user_mappings.contains_key(&id.to_string()))
+        {
+          report.system_sender_message_count += 1;
+        }
+        let mut mapped_recipients = Vec::new();
         for source_recipient_id in recipients {
-          let Some(recipient_id) =
-            read_mapping(pool, run.id, "user", &source_recipient_id.to_string())
-              .await
-              .map_err(convert_lemmy_error)?
-          else {
-            report.unresolved_chat_message_ids.push(chat_message.id);
+          if let Some(recipient_id) = imported_pm_person_id(
+            &user_mappings,
+            Some(source_recipient_id),
+            target_site.system_account,
+          ) {
+            mapped_recipients.push((source_recipient_id, recipient_id));
+          } else {
+            report.unmapped_source_participant_count += 1;
+          }
+        }
+        if mapped_recipients.is_empty() {
+          let fallback_source_id = chat_message
+            .user_id
+            .filter(|id| user_mappings.contains_key(&id.to_string()))
+            .unwrap_or(-1);
+          let fallback_target_id = imported_pm_person_id(
+            &user_mappings,
+            Some(fallback_source_id),
+            target_site.system_account,
+          )
+          .unwrap_or(i64::from(target_site.system_account));
+          mapped_recipients.push((fallback_source_id, fallback_target_id));
+        }
+        let mut imported_recipient_ids = HashSet::new();
+        for (source_recipient_id, recipient_id) in mapped_recipients {
+          if !imported_recipient_ids.insert(recipient_id) {
             continue;
-          };
+          }
           // A leading zero distinguishes Chat messages from legacy PM post IDs;
           // both still fit the validation ledger's sender lookup convention.
           let source_message_key = format!("0:{}", chat_message.id);
@@ -1796,17 +2159,7 @@ pub async fn import_private_messages(
             "{}:{}:{}",
             source_message_key, chat_message.direct_message_channel_id, source_recipient_id
           );
-          if let Some(target_id) = read_mapping(pool, run.id, "private_message", &mapping_key)
-            .await
-            .map_err(convert_lemmy_error)?
-          {
-            ensure_imported_private_message_notification(
-              pool,
-              PrivateMessageId(target_id as i32),
-              true,
-            )
-            .await
-            .map_err(convert_lemmy_error)?;
+          if private_message_mappings.contains_key(&mapping_key) {
             report.resumed_pm_message_count += 1;
             continue;
           }
@@ -1830,7 +2183,7 @@ pub async fn import_private_messages(
           form.ap_id = Some(ap_id);
           form.local = Some(true);
           form.origin_local_site_id = Some(site_id);
-          create_imported_private_message(
+          let imported_message = create_imported_private_message(
             pool,
             run.id,
             &mapping_key,
@@ -1847,18 +2200,21 @@ pub async fn import_private_messages(
               chat_message.id
             )
           })?;
+          private_message_mappings.insert(mapping_key, i64::from(imported_message.id.0));
           report.imported_pm_message_count += 1;
         }
-        update_phase(
-          pool,
-          run.id,
-          "private_messages",
-          Some(&last_chat_message_id.to_string()),
-          "running",
-          (report.imported_pm_message_count + report.resumed_pm_message_count) as i64,
-        )
-        .await
-        .map_err(convert_lemmy_error)?;
+        if report.source_chat_message_count % 100 == 0 {
+          update_phase(
+            pool,
+            run.id,
+            "private_messages",
+            Some(&last_chat_message_id.to_string()),
+            "running",
+            (report.imported_pm_message_count + report.resumed_pm_message_count) as i64,
+          )
+          .await
+          .map_err(convert_lemmy_error)?;
+        }
       }
     }
   } else if incomplete_chat_tables {
@@ -1875,6 +2231,18 @@ pub async fn import_private_messages(
     report.warnings.push(format!(
       "{} source direct-message Chat messages contain attachments; media URLs are rewritten in the media phase",
       report.source_chat_messages_with_attachments
+    ));
+  }
+  if report.system_sender_message_count > 0 {
+    report.warnings.push(format!(
+      "{} messages with an unknown, unmapped, or Discourse system/notification-bot author were imported with the target site's system account as sender; recipients remain limited to recorded message participants",
+      report.system_sender_message_count
+    ));
+  }
+  if report.unmapped_source_participant_count > 0 {
+    report.warnings.push(format!(
+      "{} source participant endpoints had no imported user account and were skipped; messages were still copied for mapped participants, or kept system-only when no mapped participant remained",
+      report.unmapped_source_participant_count
     ));
   }
   if report.source_chat_messages_with_structured_blocks > 0 {
@@ -1898,6 +2266,7 @@ pub async fn import_private_messages(
   let unresolved = !report.unresolved_source_pm_post_ids.is_empty()
     || !report.unresolved_chat_message_ids.is_empty()
     || incomplete_chat_tables;
+  report.import_run_status = if unresolved { "failed" } else { "completed" };
   update_phase(
     pool,
     run.id,
@@ -1989,7 +2358,8 @@ pub async fn export_legacy_urls(
   let source_posts = diesel::sql_query(
     "SELECT t.id AS topic_id, p.id AS source_post_id, p.post_number \
      FROM topics t JOIN posts p ON p.topic_id = t.id \
-     WHERE t.archetype <> 'private_message' AND p.post_type = 1 \
+     WHERE t.archetype <> 'private_message' AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+       AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)) \
      ORDER BY t.id, p.post_number",
   )
   .load::<SourceLegacyPost>(&mut source)
@@ -2075,11 +2445,18 @@ pub async fn import_interactions(
   set_run_status(pool, run.id, "running")
     .await
     .map_err(convert_lemmy_error)?;
+  let user_mappings = load_import_mapping_cache(pool, run.id, "user").await?;
+  let topic_mappings = load_import_mapping_cache(pool, run.id, "topic").await?;
+  let post_mappings = load_import_mapping_cache(pool, run.id, "source_discussion_post").await?;
+  let mut like_mappings = load_import_mapping_cache(pool, run.id, "like").await?;
+  let mut bookmark_mappings = load_import_mapping_cache(pool, run.id, "bookmark").await?;
   let _ = rustls::crypto::ring::default_provider().install_default();
   let mut report = InteractionImportReport {
     target_site_id: site_id.0,
     source_fingerprint_sha256: source_fingerprint.to_string(),
+    importer_revision: 3,
     source_active_like_count: 0,
+    skipped_deleted_category_like_count: 0,
     imported_vote_count: 0,
     resumed_vote_count: 0,
     source_bookmark_count: 0,
@@ -2087,9 +2464,25 @@ pub async fn import_interactions(
     resumed_bookmark_count: 0,
     unsupported_bookmark_count: 0,
     unsupported_action_count: 0,
+    skipped_deleted_category_bookmark_count: 0,
+    skipped_unmapped_actor_like_ids: Vec::new(),
+    skipped_unmapped_actor_bookmark_ids: Vec::new(),
+    unresolved_like_action_ids: Vec::new(),
+    unresolved_bookmark_ids: Vec::new(),
     unresolved_interaction_ids: Vec::new(),
     import_run_status: "running",
   };
+  report.skipped_deleted_category_like_count = diesel::sql_query(
+    "SELECT COUNT(*) AS count FROM post_actions pa JOIN posts p ON p.id = pa.post_id \
+     JOIN topics t ON t.id = p.topic_id WHERE pa.deleted_at IS NULL \
+       AND pa.post_action_type_id = 2 AND t.archetype <> 'private_message' \
+       AND (p.post_type IN (1, 2) OR p.post_number = 1) AND t.deleted_at IS NOT NULL \
+       AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)",
+  )
+  .get_result::<CountResult>(&mut source)
+  .await
+  .context("failed to count likes on deleted topics with missing categories")?
+  .count as usize;
   let mut action_cursor = 0_i32;
   loop {
     let actions = diesel::sql_query(
@@ -2098,7 +2491,9 @@ pub async fn import_interactions(
        FROM post_actions pa JOIN posts p ON p.id = pa.post_id \
        JOIN topics t ON t.id = p.topic_id \
        WHERE pa.id > $1 AND pa.post_action_type_id = 2 AND pa.deleted_at IS NULL \
-         AND t.archetype <> 'private_message' AND p.post_type = 1 \
+         AND t.archetype <> 'private_message' \
+         AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+         AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)) \
        ORDER BY pa.id LIMIT 500",
     )
     .bind::<Integer, _>(action_cursor)
@@ -2111,45 +2506,68 @@ pub async fn import_interactions(
     for action in actions {
       action_cursor = action.id;
       report.source_active_like_count += 1;
-      let person = read_mapping(pool, run.id, "user", &action.user_id.to_string())
-        .await
-        .map_err(convert_lemmy_error)?;
-      let object_id = if action.post_number == 1 {
-        read_mapping(pool, run.id, "topic", &action.topic_id.to_string())
-          .await
-          .map_err(convert_lemmy_error)?
+      let source_action_id = action.id.to_string();
+      if like_mappings.contains_key(&source_action_id) {
+        report.resumed_vote_count += 1;
       } else {
-        read_mapping(
+        let object_id = if action.post_number == 1 {
+          topic_mappings.get(&action.topic_id.to_string()).copied()
+        } else {
+          post_mappings
+            .get(&action.source_post_id.to_string())
+            .copied()
+        };
+        let Some(object_id) = object_id else {
+          report.unresolved_like_action_ids.push(i64::from(action.id));
+          report.unresolved_interaction_ids.push(i64::from(action.id));
+          continue;
+        };
+        let person_id = user_mappings.get(&action.user_id.to_string()).copied();
+        let Some(person_id) = person_id else {
+          report
+            .skipped_unmapped_actor_like_ids
+            .push(i64::from(action.id));
+          continue;
+        };
+        let inserted = create_imported_vote(
           pool,
           run.id,
-          "source_discussion_post",
-          &action.source_post_id.to_string(),
+          &source_action_id,
+          lemmy_db_schema_file::PersonId(person_id as i32),
+          object_id as i32,
+          action.post_number == 1,
+          action.created_at,
         )
         .await
-        .map_err(convert_lemmy_error)?
-      };
-      let (Some(person_id), Some(object_id)) = (person, object_id) else {
-        report.unresolved_interaction_ids.push(i64::from(action.id));
-        continue;
-      };
-      let inserted = create_imported_vote(
-        pool,
-        run.id,
-        &action.id.to_string(),
-        lemmy_db_schema_file::PersonId(person_id as i32),
-        object_id as i32,
-        action.post_number == 1,
-        action.created_at,
-      )
-      .await
-      .map_err(convert_lemmy_error)
-      .with_context(|| format!("failed to import Discourse like {}", action.id))?;
-      if inserted {
-        report.imported_vote_count += 1;
-      } else {
-        report.resumed_vote_count += 1;
+        .map_err(convert_lemmy_error)
+        .with_context(|| format!("failed to import Discourse like {}", action.id))?;
+        if inserted {
+          report.imported_vote_count += 1;
+          like_mappings.insert(source_action_id, i64::from(object_id));
+        } else {
+          report.resumed_vote_count += 1;
+        }
+      }
+      if report.source_active_like_count % 10_000 == 0 {
+        eprintln!(
+          "[import-interactions] Processed {} likes ({} imported, {} resumed, {} unresolved)",
+          report.source_active_like_count,
+          report.imported_vote_count,
+          report.resumed_vote_count,
+          report.unresolved_like_action_ids.len(),
+        );
       }
     }
+    update_phase(
+      pool,
+      run.id,
+      "interactions",
+      Some(&format!("likes:{action_cursor};bookmarks:0")),
+      "running",
+      (report.imported_vote_count + report.resumed_vote_count) as i64,
+    )
+    .await
+    .map_err(convert_lemmy_error)?;
   }
 
   let unsupported_action_count = diesel::sql_query(
@@ -2158,7 +2576,7 @@ pub async fn import_interactions(
        (SELECT COUNT(*) FROM post_actions pa JOIN posts p ON p.id = pa.post_id \
         JOIN topics t ON t.id = p.topic_id WHERE pa.deleted_at IS NULL \
         AND pa.post_action_type_id = 2 \
-        AND (t.archetype = 'private_message' OR p.post_type <> 1)) AS count",
+        AND (t.archetype = 'private_message' OR (p.post_type NOT IN (1, 2) AND p.post_number <> 1))) AS count",
   )
   .get_result::<CountResult>(&mut source)
   .await
@@ -2182,41 +2600,48 @@ pub async fn import_interactions(
     for bookmark in bookmarks {
       bookmark_cursor = bookmark.id;
       report.source_bookmark_count += 1;
-      let target_person = read_mapping(pool, run.id, "user", &bookmark.user_id.to_string())
-        .await
-        .map_err(convert_lemmy_error)?;
-      let Some(target_person) = target_person else {
-        report
-          .unresolved_interaction_ids
-          .push(bookmark.id);
+      let source_bookmark_id = bookmark.id.to_string();
+      if bookmark_mappings.contains_key(&source_bookmark_id) {
+        report.resumed_bookmark_count += 1;
         continue;
-      };
+      }
       let (target_object, is_post) = match (
         bookmark.bookmarkable_type.as_deref(),
         bookmark.bookmarkable_id,
       ) {
         (Some("Topic"), Some(source_topic_id)) => {
-          let topic = diesel::sql_query("SELECT archetype FROM topics WHERE id = $1")
-            .bind::<BigInt, _>(source_topic_id)
-            .get_result::<SourceTopicArchetype>(&mut source)
-            .await
-            .optional()
-            .context("failed to resolve bookmarked Discourse topic")?;
-          if !topic.is_some_and(|topic| topic.archetype != "private_message") {
+          let topic = diesel::sql_query(
+            "SELECT t.archetype, t.deleted_at IS NOT NULL AS deleted, \
+             EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id) AS category_exists \
+             FROM topics t WHERE t.id = $1",
+          )
+          .bind::<BigInt, _>(source_topic_id)
+          .get_result::<SourceTopicArchetype>(&mut source)
+          .await
+          .optional()
+          .context("failed to resolve bookmarked Discourse topic")?;
+          let Some(topic) = topic.filter(|topic| topic.archetype != "private_message") else {
             report.unsupported_bookmark_count += 1;
+            continue;
+          };
+          if topic.deleted && !topic.category_exists {
+            report.skipped_deleted_category_bookmark_count += 1;
             continue;
           }
           (
-            read_mapping(pool, run.id, "topic", &source_topic_id.to_string())
-              .await
-              .map_err(convert_lemmy_error)?,
+            topic_mappings.get(&source_topic_id.to_string()).copied(),
             true,
           )
         }
         (Some("Post"), Some(source_post_id)) => {
           let source_post = diesel::sql_query(
-            "SELECT p.topic_id, p.post_number FROM posts p JOIN topics t ON t.id = p.topic_id \
-             WHERE p.id = $1 AND t.archetype <> 'private_message' AND p.post_type = 1",
+            "SELECT p.topic_id, p.post_number, \
+             EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id) AS category_exists, \
+             (t.deleted_at IS NOT NULL) AS topic_deleted \
+             FROM posts p JOIN topics t ON t.id = p.topic_id \
+             WHERE p.id = $1 AND t.archetype <> 'private_message' \
+               AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+               AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id))",
           )
           .bind::<BigInt, _>(source_post_id)
           .get_result::<SourcePostLocation>(&mut source)
@@ -2227,6 +2652,10 @@ pub async fn import_interactions(
             report.unsupported_bookmark_count += 1;
             continue;
           };
+          if source_post.topic_deleted && !source_post.category_exists {
+            report.skipped_deleted_category_bookmark_count += 1;
+            continue;
+          }
           let entity_type = if source_post.post_number == 1 {
             "topic"
           } else {
@@ -2237,12 +2666,12 @@ pub async fn import_interactions(
           } else {
             source_post_id.to_string()
           };
-          (
-            read_mapping(pool, run.id, entity_type, &source_key)
-              .await
-              .map_err(convert_lemmy_error)?,
-            source_post.post_number == 1,
-          )
+          let target = if entity_type == "topic" {
+            topic_mappings.get(&source_key).copied()
+          } else {
+            post_mappings.get(&source_key).copied()
+          };
+          (target, source_post.post_number == 1)
         }
         _ => {
           report.unsupported_bookmark_count += 1;
@@ -2250,15 +2679,19 @@ pub async fn import_interactions(
         }
       };
       let Some(target_object) = target_object else {
-        report
-          .unresolved_interaction_ids
-          .push(bookmark.id);
+        report.unresolved_bookmark_ids.push(bookmark.id);
+        report.unresolved_interaction_ids.push(bookmark.id);
+        continue;
+      };
+      let target_person = user_mappings.get(&bookmark.user_id.to_string()).copied();
+      let Some(target_person) = target_person else {
+        report.skipped_unmapped_actor_bookmark_ids.push(bookmark.id);
         continue;
       };
       let inserted = create_imported_bookmark(
         pool,
         run.id,
-        &bookmark.id.to_string(),
+        &source_bookmark_id,
         lemmy_db_schema_file::PersonId(target_person as i32),
         target_object as i32,
         is_post,
@@ -2269,14 +2702,58 @@ pub async fn import_interactions(
       .with_context(|| format!("failed to import Discourse bookmark {}", bookmark.id))?;
       if inserted {
         report.imported_bookmark_count += 1;
+        bookmark_mappings.insert(source_bookmark_id, i64::from(target_object));
       } else {
         report.resumed_bookmark_count += 1;
       }
+      if report.source_bookmark_count % 500 == 0 {
+        eprintln!(
+          "[import-interactions] Processed {} bookmarks ({} imported, {} resumed, {} unresolved)",
+          report.source_bookmark_count,
+          report.imported_bookmark_count,
+          report.resumed_bookmark_count,
+          report.unresolved_bookmark_ids.len(),
+        );
+      }
     }
+    update_phase(
+      pool,
+      run.id,
+      "interactions",
+      Some(&format!(
+        "likes:{action_cursor};bookmarks:{bookmark_cursor}"
+      )),
+      "running",
+      (report.imported_vote_count
+        + report.resumed_vote_count
+        + report.imported_bookmark_count
+        + report.resumed_bookmark_count) as i64,
+    )
+    .await
+    .map_err(convert_lemmy_error)?;
   }
   report.unresolved_interaction_ids.sort_unstable();
   report.unresolved_interaction_ids.dedup();
+  report.unresolved_like_action_ids.sort_unstable();
+  report.unresolved_like_action_ids.dedup();
+  report.unresolved_bookmark_ids.sort_unstable();
+  report.unresolved_bookmark_ids.dedup();
+  report.skipped_unmapped_actor_like_ids.sort_unstable();
+  report.skipped_unmapped_actor_like_ids.dedup();
+  report.skipped_unmapped_actor_bookmark_ids.sort_unstable();
+  report.skipped_unmapped_actor_bookmark_ids.dedup();
   let unresolved = !report.unresolved_interaction_ids.is_empty();
+  let skipped_unmapped_actors = !report.skipped_unmapped_actor_like_ids.is_empty()
+    || !report.skipped_unmapped_actor_bookmark_ids.is_empty()
+    || report.skipped_deleted_category_like_count > 0
+    || report.skipped_deleted_category_bookmark_count > 0;
+  report.import_run_status = if unresolved {
+    "failed"
+  } else if skipped_unmapped_actors {
+    "completed_with_skips"
+  } else {
+    "completed"
+  };
   update_phase(
     pool,
     run.id,
@@ -2349,7 +2826,7 @@ pub async fn import_tags(
      JOIN tags tg ON tg.id = tt.tag_id \
      WHERE t.archetype <> 'private_message' AND t.deleted_at IS NULL \
        AND EXISTS (SELECT 1 FROM posts p WHERE p.topic_id = t.id \
-         AND p.post_number = 1 AND p.post_type = 1) \
+         AND p.post_number = 1) \
      ORDER BY tt.topic_id, tt.tag_id",
   )
   .load::<SourceTopicTag>(&mut source)
@@ -2470,6 +2947,7 @@ pub async fn import_tags(
   report.unresolved_topic_ids.sort_unstable();
   report.unresolved_topic_ids.dedup();
   let unresolved = !report.unresolved_topic_ids.is_empty();
+  report.import_run_status = if unresolved { "failed" } else { "completed" };
   update_phase(
     pool,
     run.id,
@@ -2519,10 +2997,16 @@ pub async fn import_media(
   )
   .await
   .map_err(convert_lemmy_error)?;
-  if !phase_completed(pool, run.id, "discussions").await.map_err(convert_lemmy_error)? {
+  if !phase_completed(pool, run.id, "discussions")
+    .await
+    .map_err(convert_lemmy_error)?
+  {
     bail!("import public discussions before importing media");
   }
-  if !phase_completed(pool, run.id, "private_messages").await.map_err(convert_lemmy_error)? {
+  if !phase_completed(pool, run.id, "private_messages")
+    .await
+    .map_err(convert_lemmy_error)?
+  {
     bail!("import private messages before importing media");
   }
   set_run_status(pool, run.id, "running")
@@ -2531,10 +3015,14 @@ pub async fn import_media(
 
   let _ = rustls::crypto::ring::default_provider().install_default();
 
-  let members = if archive
-    .file_name()
-    .and_then(|name| name.to_str())
-    .is_some_and(|name| name.ends_with(".tar.gz"))
+  // import-all passes the extracted staging directory here. Treating it like
+  // an archive path yields an empty member list because its temp name is not
+  // the original `.tar.gz` filename, silently preventing every upload.
+  let members = if archive.is_dir()
+    || archive
+      .file_name()
+      .and_then(|name| name.to_str())
+      .is_some_and(|name| name.ends_with(".tar.gz"))
   {
     super::list_tar_members(archive)?
   } else {
@@ -2547,6 +3035,30 @@ pub async fn import_media(
   .load::<SourceUpload>(&mut source)
   .await
   .context("failed to read Discourse upload rows")?;
+  eprintln!(
+    "[import-media] Found {} archive files and {} source upload records.",
+    members
+      .iter()
+      .filter(|member| member.starts_with("uploads/") && !member.ends_with('/'))
+      .count(),
+    uploads.len(),
+  );
+  let archive_upload_index = ArchiveUploadIndex::new(&members);
+  let mut upload_mappings = load_import_mapping_cache(pool, run.id, "upload").await?;
+  let file_upload_mappings = load_import_mapping_cache(pool, run.id, "file_upload").await?;
+  let user_mappings = load_import_mapping_cache(pool, run.id, "user").await?;
+  // Read optimized image URLs in one query. Querying once per upload becomes a
+  // large serial round-trip cost on archives with many images.
+  let optimized_image_variants =
+    diesel::sql_query("SELECT upload_id, url FROM optimized_images ORDER BY upload_id, id")
+      .load::<SourceUploadVariant>(&mut source)
+      .await
+      .context("failed to read Discourse optimized upload image paths")?
+      .into_iter()
+      .fold(HashMap::<i32, Vec<String>>::new(), |mut variants, row| {
+        variants.entry(row.upload_id).or_default().push(row.url);
+        variants
+      });
   let private_message_upload_ids = load_private_message_upload_ids(&mut source).await?;
   let public_post_upload_ids = load_public_post_upload_ids(&mut source).await?;
   let chat_upload_ids = load_chat_upload_ids(&mut source).await?;
@@ -2596,7 +3108,18 @@ pub async fn import_media(
   };
   let mut media_items = Vec::new();
   let mut all_source_tokens = Vec::new();
-  for upload in &uploads {
+  for (index, upload) in uploads.iter().enumerate() {
+    if index == 0 || (index + 1) % 500 == 0 || index + 1 == uploads.len() {
+      eprintln!(
+        "[import-media] Processed {}/{} uploads ({} images, {} attachments, {} missing from archive, {} invalid)",
+        index + 1,
+        uploads.len(),
+        report.imported_image_count + report.resumed_image_count,
+        report.imported_attachment_count + report.resumed_attachment_count,
+        report.missing_archive_upload_ids.len(),
+        report.invalid_upload_ids.len(),
+      );
+    }
     let target_scopes = protected_targets
       .get(&upload.id)
       .cloned()
@@ -2636,15 +3159,13 @@ pub async fn import_media(
     }
     let source_sha1 = upload_source_sha1(upload);
     let mut source_tokens = upload_source_reference_tokens(upload);
-    let optimized_images =
-      diesel::sql_query("SELECT url FROM optimized_images WHERE upload_id = $1 ORDER BY id")
-        .bind::<Integer, _>(upload.id)
-        .load::<SourceUploadVariant>(&mut source)
-        .await
-        .context("failed to read Discourse optimized upload image paths")?;
-    for variant in optimized_images {
-      source_tokens.push(variant.url.clone());
-      if let Some(path) = upload_url_path(&variant.url) {
+    for variant_url in optimized_image_variants
+      .get(&upload.id)
+      .into_iter()
+      .flatten()
+    {
+      source_tokens.push(variant_url.clone());
+      if let Some(path) = upload_url_path(variant_url) {
         source_tokens.push(path);
       }
     }
@@ -2657,7 +3178,7 @@ pub async fn import_media(
       source_sha1.as_deref(),
       upload.extension.as_deref(),
       &upload.original_filename,
-      &members,
+      &archive_upload_index,
     );
     let extension = upload
       .extension
@@ -2674,9 +3195,7 @@ pub async fn import_media(
       extension.as_str(),
       "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp"
     ) {
-      let owner_id = read_mapping(pool, run.id, "user", &upload.user_id.to_string())
-        .await
-        .map_err(convert_lemmy_error)?;
+      let owner_id = user_mappings.get(&upload.user_id.to_string()).copied();
       let mut imported = false;
       if !target_site.file_upload_disabled
         && upload.filesize > 0
@@ -2691,6 +3210,9 @@ pub async fn import_media(
           .as_deref()
           .is_none_or(|expected| expected.eq_ignore_ascii_case(&sha1))
           && let Some(content_type) = infer::get(&bytes).map(|kind| kind.mime_type().to_string())
+          // Images and videos use pict-rs's media endpoint. Generic file
+          // uploads intentionally accept only other MIME families, matching
+          // the public file upload route's policy.
           && !content_type.starts_with("image/")
           && !content_type.starts_with("video/")
           && (target_site.file_allowed_mime_types.is_empty()
@@ -2709,11 +3231,7 @@ pub async fn import_media(
             &content_type,
           )
           .await?;
-          if let Some(reference_id) =
-            read_mapping(pool, run.id, "file_upload", &upload.id.to_string())
-              .await
-              .map_err(convert_lemmy_error)?
-          {
+          if let Some(reference_id) = file_upload_mappings.get(&upload.id.to_string()).copied() {
             let reference = diesel::sql_query(
               "SELECT fr.id, fr.public_id::text, fo.content_hash FROM file_reference fr \
                JOIN file_object fo ON fo.id = fr.file_id \
@@ -2747,7 +3265,16 @@ pub async fn import_media(
             if is_protected {
               let scopes = load_source_protected_scopes(&mut source, upload.id).await?;
               for scope in scopes {
-                bind_imported_media_scope(pool, site_id, run.id, scope, Some(reference.id), None).await?;
+                bind_imported_media_scope(
+                  &mut source,
+                  pool,
+                  site_id,
+                  run.id,
+                  scope,
+                  Some(reference.id),
+                  None,
+                )
+                .await?;
               }
             }
             media_items.push(ImportedMediaItem {
@@ -2813,7 +3340,16 @@ pub async fn import_media(
           if is_protected {
             let scopes = load_source_protected_scopes(&mut source, upload.id).await?;
             for scope in scopes {
-              bind_imported_media_scope(pool, site_id, run.id, scope, Some(reference.id), None).await?;
+              bind_imported_media_scope(
+                &mut source,
+                pool,
+                site_id,
+                run.id,
+                scope,
+                Some(reference.id),
+                None,
+              )
+              .await?;
             }
           }
           let target_url = format!(
@@ -2893,9 +3429,7 @@ pub async fn import_media(
       continue;
     }
     let content_hash = hex::encode(<Sha256 as Sha2Digest>::digest(&bytes));
-    let existing_target_id = read_mapping(pool, run.id, "upload", &upload.id.to_string())
-      .await
-      .map_err(convert_lemmy_error)?;
+    let existing_target_id = upload_mappings.get(&upload.id.to_string()).copied();
     let (media, resumed) = if let Some(target_id) = existing_target_id {
       let media =
         diesel::sql_query("SELECT id, canonical_pictrs_alias FROM media_object WHERE id = $1")
@@ -2906,7 +3440,16 @@ pub async fn import_media(
       if is_protected {
         let reference_id = ensure_protected_media_reference(pool, site_id, media.id).await?;
         for scope in &target_scopes {
-          bind_imported_media_scope(pool, site_id, run.id, scope.clone(), None, Some(media.id)).await?;
+          bind_imported_media_scope(
+            &mut source,
+            pool,
+            site_id,
+            run.id,
+            scope.clone(),
+            None,
+            Some(media.id),
+          )
+          .await?;
         }
         media_items.push(ImportedMediaItem {
           source_upload_id: upload.id,
@@ -2914,11 +3457,33 @@ pub async fn import_media(
           file_reference_id: None,
           media_reference_id: Some(reference_id),
           is_protected: true,
-          target_url: format!("{}://{}/api/v4/image/{}", SETTINGS.get_protocol_string(), target_site.hostname, media.canonical_pictrs_alias),
+          target_url: format!(
+            "{}://{}/api/v4/image/{}",
+            SETTINGS.get_protocol_string(),
+            target_site.hostname,
+            media.canonical_pictrs_alias
+          ),
           replacements: source_tokens.clone(),
         });
       }
       (media, true)
+    } else if let Some(media) = MediaObject::read_by_hash(pool, &content_hash)
+      .await
+      .map_err(convert_lemmy_error)?
+    {
+      // Reuse content already imported under another source upload ID. Looking
+      // up the content hash before pict-rs avoids transferring duplicate bytes.
+      record_mapping(pool, run.id, "upload", &upload.id.to_string(), media.id)
+        .await
+        .map_err(convert_lemmy_error)?;
+      upload_mappings.insert(upload.id.to_string(), media.id);
+      (
+        TargetMediaObject {
+          id: media.id,
+          canonical_pictrs_alias: media.canonical_pictrs_alias,
+        },
+        true,
+      )
     } else {
       let file_name = Path::new(&upload.original_filename)
         .file_name()
@@ -2930,24 +3495,67 @@ pub async fn import_media(
         .mime_str("application/octet-stream")?;
       let response = client
         .post(&image_endpoint)
-        .query(&[("allow_video", "false")])
+        .query(&[
+          ("allow_video", "false"),
+          ("allow_animation", "true"),
+          ("max_width", "32768"),
+          ("max_height", "32768"),
+          ("max_area", "80000000"),
+          ("max_frame_count", "400"),
+          // pict-rs applies this preprocessing before saving the upload. Keep
+          // the original aspect ratio while bounding stored image dimensions.
+          ("resize", "8192"),
+        ])
         .multipart(reqwest::multipart::Form::new().part("images[]", part))
         .send()
         .await;
-      let Ok(response) = response else {
+      let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+          eprintln!(
+            "[import-media] pict-rs request failed for upload {} ({}): {error:#}",
+            upload.id, upload.original_filename
+          );
+          report.invalid_upload_ids.push(upload.id);
+          continue;
+        }
+      };
+      let status = response.status();
+      let Ok(response_body) = response.bytes().await else {
+        eprintln!(
+          "[import-media] Could not read pict-rs response for upload {} ({})",
+          upload.id, upload.original_filename
+        );
         report.invalid_upload_ids.push(upload.id);
         continue;
       };
-      let Ok(response) = response.error_for_status() else {
+      if !status.is_success() {
+        let response_text = String::from_utf8_lossy(&response_body);
+        eprintln!(
+          "[import-media] pict-rs rejected upload {} ({}), HTTP {status}: {}",
+          upload.id,
+          upload.original_filename,
+          response_text.chars().take(500).collect::<String>()
+        );
         report.invalid_upload_ids.push(upload.id);
         continue;
+      }
+      let pictrs_response = match serde_json::from_slice::<PictrsUploadResponse>(&response_body) {
+        Ok(response) => response,
+        Err(error) => {
+          eprintln!(
+            "[import-media] Invalid pict-rs response for upload {} ({}): {error}",
+            upload.id, upload.original_filename
+          );
+          report.invalid_upload_ids.push(upload.id);
+          continue;
+        }
       };
-      let Ok(pictrs_response) = response.json::<PictrsUploadResponse>().await else {
-        report.invalid_upload_ids.push(upload.id);
-        continue;
-      };
-      let _pictrs_message = &pictrs_response.msg;
       let Some(image) = pictrs_response.files.into_iter().next() else {
+        eprintln!(
+          "[import-media] pict-rs returned no image for upload {} ({}): {}",
+          upload.id, upload.original_filename, pictrs_response.msg
+        );
         report.invalid_upload_ids.push(upload.id);
         continue;
       };
@@ -2976,6 +3584,7 @@ pub async fn import_media(
       record_mapping(pool, run.id, "upload", &upload.id.to_string(), media.id)
         .await
         .map_err(convert_lemmy_error)?;
+      upload_mappings.insert(upload.id.to_string(), media.id);
       (
         TargetMediaObject {
           id: media.id,
@@ -2984,9 +3593,9 @@ pub async fn import_media(
         false,
       )
     };
-    let owner_person_id = read_mapping(pool, run.id, "user", &upload.user_id.to_string())
-      .await
-      .map_err(convert_lemmy_error)?
+    let owner_person_id = user_mappings
+      .get(&upload.user_id.to_string())
+      .copied()
       .map(|id| lemmy_db_schema_file::PersonId(id as i32));
     if is_public {
       MediaReference::ensure(
@@ -3009,7 +3618,16 @@ pub async fn import_media(
     };
     if is_protected {
       for scope in &target_scopes {
-        bind_imported_media_scope(pool, site_id, run.id, scope.clone(), None, Some(media.id)).await?;
+        bind_imported_media_scope(
+          &mut source,
+          pool,
+          site_id,
+          run.id,
+          scope.clone(),
+          None,
+          Some(media.id),
+        )
+        .await?;
       }
     }
     if resumed {
@@ -3058,7 +3676,8 @@ pub async fn import_media(
     &all_source_tokens,
     &mut report,
   )
-  .await?;
+  .await
+  .context("failed to rewrite media references in imported posts")?;
   let source_avatars = diesel::sql_query(
     "SELECT id AS user_id, uploaded_avatar_id FROM users WHERE uploaded_avatar_id IS NOT NULL ORDER BY id",
   )
@@ -3067,23 +3686,15 @@ pub async fn import_media(
   .context("failed to read Discourse user avatar references")?;
   for avatar in source_avatars {
     let source_user_id = avatar.user_id;
-    let Some(target_person_id) = read_mapping(pool, run.id, "user", &source_user_id.to_string())
-      .await
-      .map_err(convert_lemmy_error)?
-    else {
+    let Some(target_person_id) = user_mappings.get(&source_user_id.to_string()).copied() else {
       report
         .unresolved_avatar_source_user_ids
         .push(source_user_id);
       continue;
     };
-    let Some(target_media_id) = read_mapping(
-      pool,
-      run.id,
-      "upload",
-      &avatar.uploaded_avatar_id.to_string(),
-    )
-    .await
-    .map_err(convert_lemmy_error)?
+    let Some(target_media_id) = upload_mappings
+      .get(&avatar.uploaded_avatar_id.to_string())
+      .copied()
     else {
       report
         .unresolved_avatar_source_user_ids
@@ -3218,9 +3829,11 @@ pub async fn import_media(
   report.unresolved_category_image_ids.dedup();
   let unresolved = !report.unresolved_protected_upload_ids.is_empty()
     || !report.missing_archive_upload_ids.is_empty()
+    || !report.retained_non_image_upload_ids.is_empty()
     || !report.invalid_upload_ids.is_empty()
     || !report.unresolved_content_source_post_ids.is_empty()
     || !report.unresolved_private_message_source_post_ids.is_empty();
+  report.import_run_status = if unresolved { "failed" } else { "completed" };
   update_phase(
     pool,
     run.id,
@@ -3248,17 +3861,28 @@ async fn validate_discussion_relationships(
   pool: &mut DbPool<'_>,
   run_id: i64,
   site_id: LocalSiteId,
+  system_account_id: i32,
 ) -> Result<i64> {
   let mut invalid_count = 0_i64;
   let mut last_id = 0_i32;
+  let source_parent_rows = diesel::sql_query(
+    "SELECT id, topic_id, post_number, post_type, reply_to_post_number FROM posts",
+  )
+  .load::<SourceDiscussionParent>(source)
+  .await
+  .context("failed to preload source post parents for relationship validation")?;
+  let source_posts_by_location = source_parent_rows
+    .into_iter()
+    .map(|post| ((post.topic_id, post.post_number), post))
+    .collect::<HashMap<_, _>>();
   loop {
     let batch = diesel::sql_query(
       "SELECT p.id, p.topic_id, p.user_id, t.category_id, p.post_number, \
-       p.reply_to_post_number, parent.id AS parent_source_post_id \
+       p.reply_to_post_number \
        FROM posts p JOIN topics t ON t.id = p.topic_id \
-       LEFT JOIN posts parent ON parent.topic_id = p.topic_id \
-         AND parent.post_number = p.reply_to_post_number AND parent.post_type = 1 \
-       WHERE p.id > $1 AND t.archetype <> 'private_message' AND p.post_type = 1 \
+       WHERE p.id > $1 AND t.archetype <> 'private_message' \
+         AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+         AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories cat WHERE cat.id = t.category_id)) \
        ORDER BY p.id LIMIT 500",
     )
     .bind::<Integer, _>(last_id)
@@ -3274,20 +3898,22 @@ async fn validate_discussion_relationships(
     let user_ids = batch.iter().map(|row| row.user_id).collect::<Vec<_>>();
     let category_ids = batch.iter().map(|row| row.category_id).collect::<Vec<_>>();
     let post_numbers = batch.iter().map(|row| row.post_number).collect::<Vec<_>>();
-    let reply_to_numbers = batch
-      .iter()
-      .map(|row| row.reply_to_post_number)
-      .collect::<Vec<_>>();
     let parent_source_post_ids = batch
       .iter()
-      .map(|row| row.parent_source_post_id)
+      .map(|row| {
+        resolve_importable_parent_source_id(
+          row.topic_id,
+          row.reply_to_post_number,
+          &source_posts_by_location,
+        )
+      })
       .collect::<Vec<_>>();
     let invalid = diesel::sql_query(
       "WITH source_refs AS ( \
          SELECT * FROM unnest($3::integer[], $4::integer[], $5::integer[], \
-           $6::integer[], $7::integer[], $8::integer[], $9::integer[]) \
+           $6::integer[], $7::integer[], $8::integer[]) \
            AS r(source_post_id, topic_id, user_id, category_id, post_number, \
-             reply_to_post_number, parent_source_post_id) \
+             parent_source_post_id) \
        ) \
        SELECT COUNT(*) AS count FROM source_refs r \
        LEFT JOIN discourse_import_mapping object_map ON object_map.run_id = $1 \
@@ -3305,20 +3931,22 @@ async fn validate_discussion_relationships(
          AND parent_map.source_id = r.parent_source_post_id::text \
        LEFT JOIN comment c ON c.id = object_map.target_id \
        WHERE object_map.target_id IS NULL OR topic_map.target_id IS NULL \
-         OR user_map.target_id IS NULL OR category_map.target_id IS NULL \
+         OR category_map.target_id IS NULL \
          OR (r.post_number = 1 AND (topic_map.target_id IS NULL \
            OR NOT EXISTS (SELECT 1 FROM post p JOIN post_site ps ON ps.post_id = p.id \
-             WHERE p.id = topic_map.target_id AND p.creator_id = user_map.target_id \
+             WHERE p.id = topic_map.target_id \
+               AND p.creator_id = COALESCE(user_map.target_id, $9::bigint) \
                AND p.community_id = category_map.target_id \
                AND p.origin_local_site_id = $2 AND ps.local_site_id = $2))) \
          OR (r.post_number <> 1 AND (c.id IS NULL \
-           OR c.post_id <> topic_map.target_id OR c.creator_id <> user_map.target_id \
+           OR c.post_id <> topic_map.target_id \
+           OR c.creator_id <> COALESCE(user_map.target_id, $9::bigint) \
            OR c.community_id <> category_map.target_id \
            OR c.origin_local_site_id IS DISTINCT FROM $2 \
            OR NOT EXISTS (SELECT 1 FROM comment_site cs WHERE cs.local_site_id = $2 \
              AND cs.comment_id = c.id) \
-           OR (COALESCE(r.reply_to_post_number, 1) <= 1 AND nlevel(c.path) <> 2) \
-           OR (COALESCE(r.reply_to_post_number, 1) > 1 AND (parent_map.target_id IS NULL \
+           OR (r.parent_source_post_id IS NULL AND nlevel(c.path) <> 2) \
+           OR (r.parent_source_post_id IS NOT NULL AND (parent_map.target_id IS NULL \
              OR subpath(c.path, nlevel(c.path) - 2, 1)::text <> parent_map.target_id::text))))",
     )
     .bind::<BigInt, _>(run_id)
@@ -3328,8 +3956,8 @@ async fn validate_discussion_relationships(
     .bind::<Array<Integer>, _>(user_ids)
     .bind::<Array<Nullable<Integer>>, _>(category_ids)
     .bind::<Array<Integer>, _>(post_numbers)
-    .bind::<Array<Nullable<Integer>>, _>(reply_to_numbers)
     .bind::<Array<Nullable<Integer>>, _>(parent_source_post_ids)
+    .bind::<BigInt, _>(i64::from(system_account_id))
     .get_result::<CountResult>(&mut get_conn(pool).await?)
     .await
     .context("failed to validate mapped discussion relationships")?;
@@ -3458,13 +4086,28 @@ pub async fn validate_import(
   )
   .await
   .map_err(convert_lemmy_error)?;
-  let invalid_discussion_relationship_count =
-    validate_discussion_relationships(&mut source, pool, run.id, site_id).await?;
+  let interaction_skips = diesel::sql_query(
+    "SELECT jsonb_array_length(COALESCE(report #> '{interactions,skipped_unmapped_actor_like_ids}', '[]'::jsonb))::bigint AS skipped_likes, \
+     jsonb_array_length(COALESCE(report #> '{interactions,skipped_unmapped_actor_bookmark_ids}', '[]'::jsonb))::bigint AS skipped_bookmarks \
+     FROM discourse_import_run WHERE id = $1",
+  )
+  .bind::<BigInt, _>(run.id)
+  .get_result::<InteractionSkipCounts>(&mut get_conn(pool).await?)
+  .await
+  .context("failed to read intentionally skipped interaction actors")?;
+  let invalid_discussion_relationship_count = validate_discussion_relationships(
+    &mut source,
+    pool,
+    run.id,
+    site_id,
+    target_site.system_account,
+  )
+  .await?;
   let invalid_category_membership_count =
     validate_category_memberships(&mut source, pool, run.id).await?;
   let mut source_counts = BTreeMap::new();
   let queries = [
-    ("users", "SELECT COUNT(*) AS count FROM users"),
+    ("users", "SELECT COUNT(*) AS count FROM users WHERE id > 0"),
     ("categories", "SELECT COUNT(*) AS count FROM categories"),
     (
       "parent_categories",
@@ -3480,12 +4123,14 @@ pub async fn validate_import(
     (
       "public_topics",
       "SELECT COUNT(DISTINCT t.id) AS count FROM topics t JOIN posts p ON p.topic_id = t.id \
-       WHERE t.archetype <> 'private_message' AND p.post_type = 1 AND p.post_number = 1",
+       WHERE t.archetype <> 'private_message' AND p.post_number = 1 \
+         AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id))",
     ),
     (
       "public_posts",
       "SELECT COUNT(*) AS count FROM topics t JOIN posts p ON p.topic_id = t.id \
-       WHERE t.archetype <> 'private_message' AND p.post_type = 1",
+       WHERE t.archetype <> 'private_message' AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+         AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id))",
     ),
     (
       "private_message_posts",
@@ -3509,16 +4154,20 @@ pub async fn validate_import(
       "active_likes",
       "SELECT COUNT(*) AS count FROM post_actions pa JOIN posts p ON p.id = pa.post_id \
        JOIN topics t ON t.id = p.topic_id WHERE pa.deleted_at IS NULL \
-       AND pa.post_action_type_id = 2 AND t.archetype <> 'private_message' AND p.post_type = 1",
+       AND pa.post_action_type_id = 2 AND t.archetype <> 'private_message' \
+       AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+       AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id))",
     ),
     (
       "supported_bookmarks",
       "SELECT COUNT(*) AS count FROM bookmarks b WHERE \
        (b.bookmarkable_type = 'Topic' AND EXISTS (SELECT 1 FROM topics t \
-        WHERE t.id = b.bookmarkable_id AND t.archetype <> 'private_message')) \
+        WHERE t.id = b.bookmarkable_id AND t.archetype <> 'private_message' \
+          AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)))) \
        OR (b.bookmarkable_type = 'Post' AND EXISTS (SELECT 1 FROM posts p JOIN topics t \
         ON t.id = p.topic_id WHERE p.id = b.bookmarkable_id \
-        AND p.post_type = 1 AND t.archetype <> 'private_message'))",
+        AND (p.post_type IN (1, 2) OR p.post_number = 1) AND t.archetype <> 'private_message' \
+        AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id))))",
     ),
     ("upload_records", "SELECT COUNT(*) AS count FROM uploads"),
     (
@@ -3526,7 +4175,8 @@ pub async fn validate_import(
       "SELECT COUNT(*) AS count FROM topic_tags tt JOIN topics t ON t.id = tt.topic_id \
        WHERE t.archetype <> 'private_message' AND t.deleted_at IS NULL \
        AND EXISTS (SELECT 1 FROM posts p WHERE p.topic_id = t.id \
-         AND p.post_number = 1 AND p.post_type = 1)",
+         AND p.post_number = 1) \
+       AND EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)",
     ),
   ];
   for (name, query) in queries {
@@ -3797,10 +4447,11 @@ pub async fn validate_import(
     ("community_categories", "category_community"),
     ("parent_categories", "category_multi_community"),
     ("public_topics", "topic"),
-    ("active_likes", "like"),
-    ("supported_bookmarks", "bookmark"),
     ("public_topic_tags", "topic_tag"),
   ];
+  let expected_likes = (source_counts["active_likes"] - interaction_skips.skipped_likes).max(0);
+  let expected_bookmarks =
+    (source_counts["supported_bookmarks"] - interaction_skips.skipped_bookmarks).max(0);
   let mut blocking_reasons = Vec::new();
   if invalid_discussion_relationship_count > 0 {
     blocking_reasons.push(format!(
@@ -3838,6 +4489,25 @@ pub async fn validate_import(
       ));
     }
   }
+  if expected_likes != mapped_counts["like"] {
+    blocking_reasons.push(format!(
+      "importable active likes count is {expected_likes}, but like mappings contain {}",
+      mapped_counts["like"]
+    ));
+  }
+  if expected_bookmarks != mapped_counts["bookmark"] {
+    blocking_reasons.push(format!(
+      "importable supported bookmarks count is {expected_bookmarks}, but bookmark mappings contain {}",
+      mapped_counts["bookmark"]
+    ));
+  }
+  let expected_upload_mappings = mapped_counts["upload"] + mapped_counts["file_upload"];
+  if source_counts["upload_records"] != expected_upload_mappings {
+    blocking_reasons.push(format!(
+      "source upload count is {}, but image and attachment mappings contain {expected_upload_mappings}",
+      source_counts["upload_records"]
+    ));
+  }
   let expected_private_message_copies =
     source_counts["private_message_copies"] + source_counts["chat_direct_message_copies"];
   if expected_private_message_copies != mapped_counts["private_message"] {
@@ -3851,15 +4521,6 @@ pub async fn validate_import(
   if expected_public_post_mappings != actual_public_post_mappings {
     blocking_reasons.push(format!(
       "public_posts count is {expected_public_post_mappings}, but topic and reply mappings contain {actual_public_post_mappings}"
-    ));
-  }
-  if source_counts["active_likes"] + source_counts["supported_bookmarks"]
-    != mapped_counts["like"] + mapped_counts["bookmark"]
-  {
-    blocking_reasons.push(format!(
-      "supported interactions count is {}, but like and bookmark mappings contain {}",
-      source_counts["active_likes"] + source_counts["supported_bookmarks"],
-      mapped_counts["like"] + mapped_counts["bookmark"]
     ));
   }
   let phase_requirements = [
@@ -3881,7 +4542,7 @@ pub async fn validate_import(
       "private_messages" => {
         source_counts["private_message_posts"] + source_counts["chat_direct_messages"]
       }
-      "interactions" => source_counts["active_likes"] + source_counts["supported_bookmarks"],
+      "interactions" => expected_likes + expected_bookmarks,
       "tags" => source_counts["public_topic_tags"],
       "media" => source_counts["upload_records"],
       _ => 0,
@@ -3938,9 +4599,12 @@ pub async fn validate_import(
   .bind::<Integer, _>(site_id.0)
   .get_result::<CountResult>(&mut get_conn(pool).await?)
   .await
-  .context("failed to validate protected media bindings")?.count;
+  .context("failed to validate protected media bindings")?
+  .count;
   if unresolved_protected_binding_count > 0 {
-    blocking_reasons.push(format!("{unresolved_protected_binding_count} protected media bindings are invalid"));
+    blocking_reasons.push(format!(
+      "{unresolved_protected_binding_count} protected media bindings are invalid"
+    ));
   }
   let unbound_protected_upload_count = diesel::sql_query(
     "SELECT COUNT(*) AS count FROM (SELECT DISTINCT ON (fr.id) fr.id, map.source_id::integer AS source_upload_id \
@@ -3956,7 +4620,9 @@ pub async fn validate_import(
   .await
   .context("failed to validate protected file reference bindings")?.count;
   if unbound_protected_upload_count > 0 {
-    blocking_reasons.push(format!("{unbound_protected_upload_count} protected file references have no resource binding"));
+    blocking_reasons.push(format!(
+      "{unbound_protected_upload_count} protected file references have no resource binding"
+    ));
   }
   blocking_reasons.sort();
   blocking_reasons.dedup();
@@ -4014,6 +4680,8 @@ struct SourceUpload {
 
 #[derive(QueryableByName)]
 struct SourceUploadVariant {
+  #[diesel(sql_type = Integer)]
+  upload_id: i32,
   #[diesel(sql_type = Text)]
   url: String,
 }
@@ -4138,6 +4806,8 @@ struct SourceMediaPost {
   topic_id: i32,
   #[diesel(sql_type = Integer)]
   post_number: i32,
+  #[diesel(sql_type = Text)]
+  raw: String,
 }
 
 #[derive(QueryableByName)]
@@ -4160,6 +4830,16 @@ struct SourceChatRaw {
 
 #[derive(QueryableByName)]
 struct TargetMediaContent {
+  #[diesel(sql_type = Nullable<Text>)]
+  content: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct SourceTargetMediaContent {
+  #[diesel(sql_type = Text)]
+  source_id: String,
+  #[diesel(sql_type = BigInt)]
+  target_id: i64,
   #[diesel(sql_type = Nullable<Text>)]
   content: Option<String>,
 }
@@ -4199,11 +4879,16 @@ async fn load_protected_upload_targets(
   source: &mut AsyncPgConnection,
 ) -> Result<HashMap<i32, Vec<SourceProtectedTarget>>> {
   let targets = diesel::sql_query(
-    "SELECT ur.upload_id, ur.target_type, ur.target_id, \
+    "SELECT ur.upload_id::integer AS upload_id, ur.target_type, ur.target_id, \
        CASE WHEN ur.target_type = 'ChatMessage' THEN m.chat_channel_id::bigint ELSE NULL END AS channel_id \
      FROM upload_references ur LEFT JOIN chat_messages m \
        ON ur.target_type = 'ChatMessage' AND m.id = ur.target_id \
-     WHERE ur.target_type IN ('Post', 'ChatMessage') ORDER BY ur.upload_id, ur.target_id",
+     WHERE ur.target_type IN ('Post', 'ChatMessage') \
+       AND (ur.target_type = 'ChatMessage' OR EXISTS ( \
+         SELECT 1 FROM posts p JOIN topics t ON t.id = p.topic_id \
+         WHERE p.id = ur.target_id AND (t.archetype = 'private_message' \
+           OR t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)))) \
+     ORDER BY ur.upload_id, ur.target_id",
   )
   .load::<SourceUploadTarget>(source)
   .await
@@ -4243,9 +4928,23 @@ async fn load_protected_upload_targets(
   Ok(result)
 }
 
+fn imported_pm_person_id(
+  user_mappings: &HashMap<String, i64>,
+  source_user_id: Option<i32>,
+  system_account_id: i32,
+) -> Option<i64> {
+  match source_user_id {
+    None | Some(-1 | -2) => Some(i64::from(system_account_id)),
+    Some(source_user_id) if source_user_id > 0 => {
+      user_mappings.get(&source_user_id.to_string()).copied()
+    }
+    Some(_) => Some(i64::from(system_account_id)),
+  }
+}
+
 async fn load_private_message_upload_ids(source: &mut AsyncPgConnection) -> Result<HashSet<i32>> {
   let ids = diesel::sql_query(
-    "SELECT DISTINCT ur.upload_id FROM upload_references ur \
+    "SELECT DISTINCT ur.upload_id::integer AS upload_id FROM upload_references ur \
      JOIN posts p ON ur.target_type = 'Post' AND p.id = ur.target_id \
      JOIN topics t ON t.id = p.topic_id WHERE t.archetype = 'private_message'",
   )
@@ -4257,7 +4956,7 @@ async fn load_private_message_upload_ids(source: &mut AsyncPgConnection) -> Resu
 
 async fn load_public_post_upload_ids(source: &mut AsyncPgConnection) -> Result<HashSet<i32>> {
   let ids = diesel::sql_query(
-    "SELECT DISTINCT ur.upload_id FROM upload_references ur \
+    "SELECT DISTINCT ur.upload_id::integer AS upload_id FROM upload_references ur \
      JOIN posts p ON ur.target_type = 'Post' AND p.id = ur.target_id \
      JOIN topics t ON t.id = p.topic_id WHERE t.archetype <> 'private_message'",
   )
@@ -4273,14 +4972,21 @@ async fn load_chat_upload_ids(source: &mut AsyncPgConnection) -> Result<HashSet<
      to_regclass('public.chat_channels') IS NOT NULL AS has_channels, \
      to_regclass('public.direct_message_channels') IS NOT NULL AS has_dm_channels, \
      to_regclass('public.direct_message_users') IS NOT NULL AS has_dm_users",
-  ).get_result::<SourceChatTables>(source).await?;
-  if !(chat_tables.has_messages && chat_tables.has_channels && chat_tables.has_dm_channels && chat_tables.has_dm_users) {
+  )
+  .get_result::<SourceChatTables>(source)
+  .await?;
+  if !(chat_tables.has_messages
+    && chat_tables.has_channels
+    && chat_tables.has_dm_channels
+    && chat_tables.has_dm_users)
+  {
     return Ok(HashSet::new());
   }
   let ids = diesel::sql_query(
-    "SELECT DISTINCT ur.upload_id FROM upload_references ur WHERE ur.target_type = 'ChatMessage'",
+    "SELECT DISTINCT ur.upload_id::integer AS upload_id FROM upload_references ur WHERE ur.target_type = 'ChatMessage'",
   )
-  .load::<SourceUploadId>(source).await
+  .load::<SourceUploadId>(source)
+  .await
   .context("failed to read Chat upload references")?;
   Ok(ids.into_iter().map(|row| row.upload_id).collect())
 }
@@ -4323,7 +5029,7 @@ async fn load_source_protected_scopes(
   upload_id: i32,
 ) -> Result<Vec<SourceProtectedTarget>> {
   let scopes = diesel::sql_query(
-    "SELECT ur.upload_id, ur.target_type, ur.target_id, \
+    "SELECT ur.upload_id::integer AS upload_id, ur.target_type, ur.target_id, \
        CASE WHEN ur.target_type = 'ChatMessage' THEN m.chat_channel_id::bigint ELSE NULL END AS channel_id \
      FROM upload_references ur LEFT JOIN chat_messages m \
        ON ur.target_type = 'ChatMessage' AND m.id = ur.target_id \
@@ -4365,8 +5071,13 @@ async fn load_source_protected_scopes(
 }
 
 async fn bind_imported_media_scope(
-  pool: &mut DbPool<'_>, site_id: LocalSiteId, run_id: i64,
-  scope: SourceProtectedTarget, file_reference_id: Option<i32>, media_id: Option<i64>,
+  source: &mut AsyncPgConnection,
+  pool: &mut DbPool<'_>,
+  site_id: LocalSiteId,
+  run_id: i64,
+  scope: SourceProtectedTarget,
+  file_reference_id: Option<i32>,
+  media_id: Option<i64>,
 ) -> Result<()> {
   let media_reference_id = match media_id {
     Some(media_id) => Some(ensure_protected_media_reference(pool, site_id, media_id).await?),
@@ -4374,20 +5085,61 @@ async fn bind_imported_media_scope(
   };
   match scope {
     SourceProtectedTarget::Post(source_post_id) => {
-      let Some(_) = read_mapping(pool, run_id, "source_discussion_post", &source_post_id.to_string()).await.map_err(convert_lemmy_error)? else { return Ok(()) };
+      let Some(_) = read_mapping(
+        pool,
+        run_id,
+        "source_discussion_post",
+        &source_post_id.to_string(),
+      )
+      .await
+      .map_err(convert_lemmy_error)?
+      else {
+        return Ok(());
+      };
       let source_post = diesel::sql_query("SELECT topic_id FROM posts WHERE id = $1")
-        .bind::<Integer, _>(source_post_id).get_result::<SourcePostTopic>(&mut get_conn(pool).await?).await?;
-      let Some(root_id) = read_mapping(pool, run_id, "topic", &source_post.topic_id.to_string()).await.map_err(convert_lemmy_error)? else { return Ok(()) };
-      ensure_protected_media_binding(pool, site_id, file_reference_id, media_reference_id, Some(PostId(root_id as i32)), None).await?;
+        .bind::<Integer, _>(source_post_id)
+        .get_result::<SourcePostTopic>(source)
+        .await?;
+      let Some(root_id) = read_mapping(pool, run_id, "topic", &source_post.topic_id.to_string())
+        .await
+        .map_err(convert_lemmy_error)?
+      else {
+        return Ok(());
+      };
+      ensure_protected_media_binding(
+        pool,
+        site_id,
+        file_reference_id,
+        media_reference_id,
+        Some(PostId(root_id as i32)),
+        None,
+      )
+      .await?;
     }
     SourceProtectedTarget::PrivatePost(source_post_id) => {
       for copy in load_private_message_copies(pool, run_id, source_post_id).await? {
-        ensure_protected_media_binding(pool, site_id, file_reference_id, media_reference_id, None, Some(PrivateMessageId(copy.target_id as i32))).await?;
+        ensure_protected_media_binding(
+          pool,
+          site_id,
+          file_reference_id,
+          media_reference_id,
+          None,
+          Some(PrivateMessageId(copy.target_id as i32)),
+        )
+        .await?;
       }
     }
     SourceProtectedTarget::ChatMessage(source_message_id, channel_id) => {
       for copy in load_chat_message_copies(pool, run_id, source_message_id, channel_id).await? {
-        ensure_protected_media_binding(pool, site_id, file_reference_id, media_reference_id, None, Some(PrivateMessageId(copy.target_id as i32))).await?;
+        ensure_protected_media_binding(
+          pool,
+          site_id,
+          file_reference_id,
+          media_reference_id,
+          None,
+          Some(PrivateMessageId(copy.target_id as i32)),
+        )
+        .await?;
       }
     }
   }
@@ -4420,7 +5172,10 @@ async fn ensure_protected_media_binding(
   Ok(())
 }
 
-async fn read_imported_private_message_content(pool: &mut DbPool<'_>, message_id: i32) -> Result<String> {
+async fn read_imported_private_message_content(
+  pool: &mut DbPool<'_>,
+  message_id: i32,
+) -> Result<String> {
   diesel::sql_query("SELECT content FROM private_message WHERE id = $1")
     .bind::<Integer, _>(message_id)
     .get_result::<TargetMediaContent>(&mut get_conn(pool).await?)
@@ -4430,7 +5185,9 @@ async fn read_imported_private_message_content(pool: &mut DbPool<'_>, message_id
 }
 
 async fn update_imported_private_message_content(
-  pool: &mut DbPool<'_>, message_id: i32, content: &str,
+  pool: &mut DbPool<'_>,
+  message_id: i32,
+  content: &str,
 ) -> Result<()> {
   diesel::sql_query("UPDATE private_message SET content = $1 WHERE id = $2")
     .bind::<Text, _>(content)
@@ -4459,45 +5216,92 @@ async fn rewrite_imported_media_references(
   report: &mut MediaImportReport,
 ) -> Result<()> {
   let source_posts = diesel::sql_query(
-    "SELECT p.id, p.topic_id, p.post_number FROM posts p JOIN topics t ON t.id = p.topic_id \
-     WHERE t.archetype <> 'private_message' AND p.post_type = 1 ORDER BY p.topic_id, p.post_number",
+    "SELECT p.id, p.topic_id, p.post_number, COALESCE(p.raw, '') AS raw \
+     FROM posts p JOIN topics t ON t.id = p.topic_id \
+     WHERE t.archetype <> 'private_message' AND (p.post_type IN (1, 2) OR p.post_number = 1) \
+       AND (t.deleted_at IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id)) \
+     ORDER BY p.topic_id, p.post_number",
   )
   .load::<SourceMediaPost>(source)
   .await
-  .context("failed to read source post IDs for media URL rewriting")?;
-  for source_post in source_posts {
-    let Some(target_id) = read_mapping(
-      pool,
-      run_id,
-      "source_discussion_post",
-      &source_post.id.to_string(),
+  .context("failed to read Discourse source posts for media URL rewriting")?;
+  let topic_mappings = load_import_mapping_cache(pool, run_id, "topic").await?;
+  let mut rewritten_posts = Vec::<(i32, String)>::new();
+  let mut rewritten_comments = Vec::<(i32, String)>::new();
+  let candidates = source_posts
+    .into_iter()
+    .filter(|post| {
+      all_source_tokens
+        .iter()
+        .any(|token| !token.is_empty() && post.raw.contains(token))
+    })
+    .collect::<Vec<_>>();
+  let root_source_ids = candidates
+    .iter()
+    .filter(|post| post.post_number == 1)
+    .map(|post| post.id.to_string())
+    .collect::<Vec<_>>();
+  let reply_source_ids = candidates
+    .iter()
+    .filter(|post| post.post_number != 1)
+    .map(|post| post.id.to_string())
+    .collect::<Vec<_>>();
+  let mut target_contents = HashMap::<i32, (i64, Option<String>)>::new();
+  if !root_source_ids.is_empty() || !reply_source_ids.is_empty() {
+    let contents = diesel::sql_query(
+      "SELECT m.source_id, m.target_id, p.body AS content FROM discourse_import_mapping m \
+       JOIN post p ON p.id = m.target_id \
+       WHERE m.run_id = $1 AND m.entity_type = 'source_discussion_post' \
+         AND m.source_id = ANY($2) \
+       UNION ALL \
+       SELECT m.source_id, m.target_id, c.content FROM discourse_import_mapping m \
+       JOIN comment c ON c.id = m.target_id \
+       WHERE m.run_id = $1 AND m.entity_type = 'source_discussion_post' \
+         AND m.source_id = ANY($3)",
     )
+    .bind::<BigInt, _>(run_id)
+    .bind::<Array<Text>, _>(&root_source_ids)
+    .bind::<Array<Text>, _>(&reply_source_ids)
+    .load::<SourceTargetMediaContent>(&mut get_conn(pool).await?)
     .await
-    .map_err(convert_lemmy_error)?
-    else {
+    .context("failed to batch-read imported content for media rewriting")?;
+    for content in contents {
+      if let Ok(source_id) = content.source_id.parse::<i32>() {
+        target_contents.insert(source_id, (content.target_id, content.content));
+      }
+    }
+  }
+  for source_post in candidates {
+    /* Most posts contain no upload URL, so target content is loaded only for matches. */
+    if !all_source_tokens
+      .iter()
+      .any(|token| !token.is_empty() && source_post.raw.contains(token))
+    {
+      continue;
+    }
+    let content_value = target_contents.remove(&source_post.id);
+    let Some((target_id, content_value)) = content_value else {
       continue;
     };
-    let root_post_id = read_mapping(pool, run_id, "topic", &source_post.topic_id.to_string())
-      .await
-      .map_err(convert_lemmy_error)?
+    let Some(mut content_value) = content_value else {
+      continue;
+    };
+    let root_post_id = topic_mappings
+      .get(&source_post.topic_id.to_string())
+      .copied()
       .context("imported reply has no mapped topic starter")?;
     let is_topic = source_post.post_number == 1;
-    let read_sql = if is_topic {
-      "SELECT body AS content FROM post WHERE id = $1"
-    } else {
-      "SELECT content FROM comment WHERE id = $1"
-    };
-    let mut content = diesel::sql_query(read_sql)
-      .bind::<Integer, _>(target_id as i32)
-      .get_result::<TargetMediaContent>(&mut get_conn(pool).await?)
-      .await
-      .context("failed to read imported content before media URL rewriting")?
-      .content;
-    let Some(mut content_value) = content.take() else {
-      continue;
-    };
     let mut changed = false;
-    for item in media_items {
+    let candidate_items = media_items
+      .iter()
+      .filter(|item| {
+        item
+          .replacements
+          .iter()
+          .any(|replacement| !replacement.is_empty() && source_post.raw.contains(replacement))
+      })
+      .collect::<Vec<_>>();
+    for item in candidate_items {
       let matched = item
         .replacements
         .iter()
@@ -4557,19 +5361,37 @@ async fn rewrite_imported_media_references(
         .push(source_post.id);
     }
     if changed {
-      let update_sql = if is_topic {
-        "UPDATE post SET body = $1 WHERE id = $2"
+      if is_topic {
+        rewritten_posts.push((target_id as i32, content_value));
       } else {
-        "UPDATE comment SET content = $1 WHERE id = $2"
-      };
-      diesel::sql_query(update_sql)
-        .bind::<Text, _>(&content_value)
-        .bind::<Integer, _>(target_id as i32)
-        .execute(&mut get_conn(pool).await?)
-        .await
-        .context("failed to update imported content with local media URLs")?;
+        rewritten_comments.push((target_id as i32, content_value));
+      }
       report.rewritten_source_post_count += 1;
     }
+  }
+  if !rewritten_posts.is_empty() {
+    let (ids, contents): (Vec<_>, Vec<_>) = rewritten_posts.into_iter().unzip();
+    diesel::sql_query(
+      "UPDATE post AS p SET body = batch.content FROM \
+       UNNEST($1::integer[], $2::text[]) AS batch(id, content) WHERE p.id = batch.id",
+    )
+    .bind::<Array<Integer>, _>(&ids)
+    .bind::<Array<Text>, _>(&contents)
+    .execute(&mut get_conn(pool).await?)
+    .await
+    .context("failed to batch-update imported topic media URLs")?;
+  }
+  if !rewritten_comments.is_empty() {
+    let (ids, contents): (Vec<_>, Vec<_>) = rewritten_comments.into_iter().unzip();
+    diesel::sql_query(
+      "UPDATE comment AS c SET content = batch.content FROM \
+       UNNEST($1::integer[], $2::text[]) AS batch(id, content) WHERE c.id = batch.id",
+    )
+    .bind::<Array<Integer>, _>(&ids)
+    .bind::<Array<Text>, _>(&contents)
+    .execute(&mut get_conn(pool).await?)
+    .await
+    .context("failed to batch-update imported reply media URLs")?;
   }
   for item in media_items {
     if item.is_protected {
@@ -4578,8 +5400,16 @@ async fn rewrite_imported_media_references(
       for scope in scopes {
         match scope {
           SourceProtectedTarget::Post(source_post_id) => {
-            if read_mapping(pool, run_id, "source_discussion_post", &source_post_id.to_string())
-              .await.map_err(convert_lemmy_error)?.is_none() {
+            if read_mapping(
+              pool,
+              run_id,
+              "source_discussion_post",
+              &source_post_id.to_string(),
+            )
+            .await
+            .map_err(convert_lemmy_error)?
+            .is_none()
+            {
               report
                 .unresolved_protected_upload_ids
                 .push(item.source_upload_id);
@@ -4691,43 +5521,80 @@ async fn rewrite_imported_media_references(
   .await
   .context("failed to scan private messages for media references")?;
   let chat_messages = diesel::sql_query(
-    "SELECT m.id, dmc.id AS channel_id, COALESCE(m.message, m.cooked, '') AS raw FROM chat_messages m \\
-     JOIN chat_channels cc ON cc.id = m.chat_channel_id AND cc.chatable_type = 'DirectMessage' \\
+    "SELECT m.id, dmc.id AS channel_id, COALESCE(m.message, m.cooked, '') AS raw FROM chat_messages m \
+     JOIN chat_channels cc ON cc.id = m.chat_channel_id AND cc.chatable_type = 'DirectMessage' \
      JOIN direct_message_channels dmc ON dmc.id = cc.chatable_id",
   )
   .load::<SourceChatRaw>(source)
   .await
   .context("failed to scan Chat messages for media references")?;
   for chat_message in chat_messages {
-    let copies = load_chat_message_copies(pool, run_id, chat_message.id, chat_message.channel_id).await?;
-    for item in media_items.iter().filter(|item| item.is_protected) {
-      if item.replacements.iter().any(|token| !token.is_empty() && chat_message.raw.contains(token)) {
-        for copy in &copies {
-          let mut content = read_imported_private_message_content(pool, copy.target_id as i32).await?;
-          replace_media_tokens(&mut content, item);
-          update_imported_private_message_content(pool, copy.target_id as i32, &content).await?;
-        }
+    let matching_items = media_items
+      .iter()
+      .filter(|item| {
+        item.is_protected
+          && item
+            .replacements
+            .iter()
+            .any(|token| !token.is_empty() && chat_message.raw.contains(token))
+      })
+      .collect::<Vec<_>>();
+    let contains_any_token = all_source_tokens
+      .iter()
+      .any(|token| !token.is_empty() && chat_message.raw.contains(token));
+    if matching_items.is_empty() && !contains_any_token {
+      continue;
+    }
+    let copies =
+      load_chat_message_copies(pool, run_id, chat_message.id, chat_message.channel_id).await?;
+    for copy in &copies {
+      let mut content = read_imported_private_message_content(pool, copy.target_id as i32).await?;
+      let original = content.clone();
+      for item in &matching_items {
+        replace_media_tokens(&mut content, item);
+      }
+      if content != original {
+        update_imported_private_message_content(pool, copy.target_id as i32, &content).await?;
       }
     }
-    if all_source_tokens.iter().any(|token| !token.is_empty() && chat_message.raw.contains(token)) && copies.is_empty() {
-      report.unresolved_protected_upload_ids.extend(media_items.iter().filter(|item| item.is_protected).map(|item| item.source_upload_id));
+    if contains_any_token && copies.is_empty() {
+      report
+        .unresolved_protected_upload_ids
+        .extend(matching_items.iter().map(|item| item.source_upload_id));
     }
   }
   for private_post in private_posts {
+    let matching_items = media_items
+      .iter()
+      .filter(|item| {
+        item.is_protected
+          && item
+            .replacements
+            .iter()
+            .any(|token| !token.is_empty() && private_post.raw.contains(token))
+      })
+      .collect::<Vec<_>>();
+    let contains_any_token = all_source_tokens
+      .iter()
+      .any(|token| !token.is_empty() && private_post.raw.contains(token));
+    if matching_items.is_empty() && !contains_any_token {
+      continue;
+    }
     let copies = load_private_message_copies(pool, run_id, private_post.id).await?;
-    for item in media_items.iter().filter(|item| item.is_protected) {
-      if item.replacements.iter().any(|token| !token.is_empty() && private_post.raw.contains(token)) {
-        for copy in &copies {
-          let mut content = read_imported_private_message_content(pool, copy.target_id as i32).await?;
-          replace_media_tokens(&mut content, item);
-          update_imported_private_message_content(pool, copy.target_id as i32, &content).await?;
-        }
+    for copy in &copies {
+      let mut content = read_imported_private_message_content(pool, copy.target_id as i32).await?;
+      let original = content.clone();
+      for item in &matching_items {
+        replace_media_tokens(&mut content, item);
+      }
+      if content != original {
+        update_imported_private_message_content(pool, copy.target_id as i32, &content).await?;
       }
     }
-    if all_source_tokens.iter().any(|token| !token.is_empty() && private_post.raw.contains(token))
-      && copies.is_empty()
-    {
-      report.unresolved_private_message_source_post_ids.push(private_post.id);
+    if contains_any_token && copies.is_empty() {
+      report
+        .unresolved_private_message_source_post_ids
+        .push(private_post.id);
     }
   }
   Ok(())
@@ -4874,21 +5741,54 @@ async fn ensure_generic_file_object(
   Ok(object)
 }
 
+struct ArchiveUploadIndex {
+  exact_paths: HashMap<String, String>,
+  original_suffixes: HashMap<String, Option<String>>,
+}
+
+impl ArchiveUploadIndex {
+  fn new(members: &[String]) -> Self {
+    let mut exact_paths = HashMap::new();
+    let mut original_suffixes = HashMap::new();
+    for member in members
+      .iter()
+      .filter(|member| member.starts_with("uploads/") && !member.ends_with('/'))
+    {
+      exact_paths.insert(member.clone(), member.clone());
+      if let Some((_, suffix)) = member.split_once("/original/") {
+        let key = format!("original/{suffix}");
+        original_suffixes
+          .entry(key)
+          .and_modify(|entry| *entry = None)
+          .or_insert_with(|| Some(member.clone()));
+      }
+    }
+    Self {
+      exact_paths,
+      original_suffixes,
+    }
+  }
+
+  fn find_original_suffix(&self, suffix: &str) -> Option<String> {
+    self.original_suffixes.get(suffix).cloned().flatten()
+  }
+}
+
 fn find_archive_upload_member(
   url: &str,
   source_id: i32,
   sha1: Option<&str>,
   extension: Option<&str>,
   original_filename: &str,
-  members: &[String],
+  members: &ArchiveUploadIndex,
 ) -> Option<String> {
   if let Some(path) = upload_url_path(url) {
     let exact = path.trim_start_matches('/');
-    if members.iter().any(|member| member == exact) {
-      return Some(exact.to_string());
+    if let Some(member) = members.exact_paths.get(exact) {
+      return Some(member.clone());
     }
     if let Some((_, suffix)) = path.split_once("/original/") {
-      if let Some(member) = unique_upload_member(members, &format!("original/{suffix}")) {
+      if let Some(member) = members.find_original_suffix(&format!("original/{suffix}")) {
         return Some(member);
       }
     }
@@ -4924,7 +5824,7 @@ fn find_archive_upload_member(
     format!(".{extension}")
   };
   let suffix = format!("original/{}X/{tree}{sha1}{extension}", depth + 1);
-  unique_upload_member(members, &suffix)
+  members.find_original_suffix(&suffix)
 }
 
 /// Match Discourse `BaseStore#get_depth_for`: ceil(log_16(id / 1000.0)), clamped at zero.
@@ -4940,14 +5840,6 @@ fn discourse_upload_depth(source_id: i32) -> usize {
     boundary *= 16;
   }
   depth
-}
-
-fn unique_upload_member(members: &[String], suffix: &str) -> Option<String> {
-  let mut matches = members
-    .iter()
-    .filter(|member| member.starts_with("uploads/") && member.ends_with(suffix));
-  let first = matches.next()?.clone();
-  matches.next().is_none().then_some(first)
 }
 
 fn upload_url_path(url: &str) -> Option<String> {
@@ -5039,12 +5931,20 @@ struct SourcePostLocation {
   topic_id: i32,
   #[diesel(sql_type = Integer)]
   post_number: i32,
+  #[diesel(sql_type = Bool)]
+  category_exists: bool,
+  #[diesel(sql_type = Bool)]
+  topic_deleted: bool,
 }
 
 #[derive(QueryableByName)]
 struct SourceTopicArchetype {
   #[diesel(sql_type = Text)]
   archetype: String,
+  #[diesel(sql_type = Bool)]
+  deleted: bool,
+  #[diesel(sql_type = Bool)]
+  category_exists: bool,
 }
 
 #[derive(QueryableByName)]
@@ -5063,6 +5963,14 @@ struct SourceTopicTag {
 struct CountResult {
   #[diesel(sql_type = BigInt)]
   count: i64,
+}
+
+#[derive(QueryableByName)]
+struct InteractionSkipCounts {
+  #[diesel(sql_type = BigInt)]
+  skipped_likes: i64,
+  #[diesel(sql_type = BigInt)]
+  skipped_bookmarks: i64,
 }
 
 #[derive(QueryableByName)]
@@ -5150,15 +6058,63 @@ struct SourceChatDirectMessage {
 }
 
 #[derive(QueryableByName)]
-struct SourceParent {
+struct SourceDiscussionParent {
   #[diesel(sql_type = Integer)]
   id: i32,
+  #[diesel(sql_type = Integer)]
+  topic_id: i32,
+  #[diesel(sql_type = Integer)]
+  post_number: i32,
+  #[diesel(sql_type = Integer)]
+  post_type: i32,
+  #[diesel(sql_type = Nullable<Integer>)]
+  reply_to_post_number: Option<i32>,
+}
+
+#[derive(QueryableByName)]
+struct SourceCommentPath {
+  #[diesel(sql_type = Text)]
+  source_id: String,
+  #[diesel(sql_type = Text)]
+  path: String,
+}
+
+#[derive(QueryableByName)]
+struct ImportMappingCacheRow {
+  #[diesel(sql_type = Text)]
+  source_id: String,
+  #[diesel(sql_type = BigInt)]
+  target_id: i64,
+}
+
+async fn load_import_mapping_cache(
+  pool: &mut DbPool<'_>,
+  run_id: i64,
+  entity_type: &str,
+) -> Result<HashMap<String, i64>> {
+  let mappings = diesel::sql_query(
+    "SELECT source_id, target_id FROM discourse_import_mapping \
+     WHERE run_id = $1 AND entity_type = $2",
+  )
+  .bind::<BigInt, _>(run_id)
+  .bind::<Text, _>(entity_type)
+  .load::<ImportMappingCacheRow>(&mut get_conn(pool).await?)
+  .await
+  .context("failed to preload Discourse import mappings")?;
+  Ok(
+    mappings
+      .into_iter()
+      .map(|mapping| (mapping.source_id, mapping.target_id))
+      .collect(),
+  )
 }
 
 #[derive(QueryableByName)]
 struct SourcePoll {
   #[diesel(sql_type = BigInt)]
   id: i64,
+  #[diesel(sql_type = BigInt)]
+  post_id: i64,
   #[diesel(sql_type = Text)]
   name: String,
   #[diesel(sql_type = Nullable<Text>)]
@@ -5175,12 +6131,16 @@ struct SourcePoll {
 struct SourcePollOption {
   #[diesel(sql_type = BigInt)]
   id: i64,
+  #[diesel(sql_type = BigInt)]
+  poll_id: i64,
   #[diesel(sql_type = Text)]
   html: String,
 }
 
 #[derive(QueryableByName)]
 struct SourcePollVote {
+  #[diesel(sql_type = BigInt)]
+  poll_option_id: i64,
   #[diesel(sql_type = Nullable<BigInt>)]
   user_id: Option<i64>,
   #[diesel(sql_type = Integer)]
@@ -5189,72 +6149,93 @@ struct SourcePollVote {
   created_at: DateTime<Utc>,
 }
 
-async fn read_historical_polls(
+async fn read_historical_polls_for_posts(
   source: &mut AsyncPgConnection,
-  source_post_id: i32,
-) -> Result<Vec<HistoricalPollReport>> {
+  source_post_ids: &[i32],
+) -> Result<HashMap<i32, Vec<HistoricalPollReport>>> {
+  if source_post_ids.is_empty() {
+    return Ok(HashMap::new());
+  }
   let polls = diesel::sql_query(
-    "SELECT id, name, title, status, results, close_at AT TIME ZONE 'UTC' AS close_at \
-     FROM polls WHERE post_id = $1 ORDER BY id",
+    "SELECT id, post_id, name, title, status, results, close_at AT TIME ZONE 'UTC' AS close_at \
+     FROM polls WHERE post_id = ANY($1) ORDER BY post_id, id",
   )
-  .bind::<Integer, _>(source_post_id)
+  .bind::<Array<BigInt>, _>(
+    &source_post_ids
+      .iter()
+      .map(|post_id| i64::from(*post_id))
+      .collect::<Vec<_>>(),
+  )
   .load::<SourcePoll>(source)
   .await
-  .context("failed to read Discourse polls")?;
-  let mut reports = Vec::with_capacity(polls.len());
-  for poll in polls {
-    let options =
-      diesel::sql_query("SELECT id, html FROM poll_options WHERE poll_id = $1 ORDER BY id")
-        .bind::<BigInt, _>(poll.id)
-        .load::<SourcePollOption>(source)
-        .await
-        .context("failed to read Discourse poll options")?;
-    let mut option_reports = Vec::with_capacity(options.len());
-    for option in options {
-      let votes = diesel::sql_query(
-        "SELECT user_id, rank, created_at AT TIME ZONE 'UTC' AS created_at \
-         FROM poll_votes WHERE poll_id = $1 AND poll_option_id = $2 \
-         ORDER BY created_at, user_id NULLS LAST",
-      )
-      .bind::<BigInt, _>(poll.id)
-      .bind::<BigInt, _>(option.id)
-      .load::<SourcePollVote>(source)
-      .await
-      .context("failed to read Discourse poll votes")?;
-      option_reports.push(HistoricalPollOption {
+  .context("failed to batch-read Discourse polls")?;
+  if polls.is_empty() {
+    return Ok(HashMap::new());
+  }
+  let poll_ids = polls.iter().map(|poll| poll.id).collect::<Vec<_>>();
+  let options = diesel::sql_query(
+    "SELECT id, poll_id, html FROM poll_options WHERE poll_id = ANY($1) ORDER BY poll_id, id",
+  )
+  .bind::<Array<BigInt>, _>(&poll_ids)
+  .load::<SourcePollOption>(source)
+  .await
+  .context("failed to batch-read Discourse poll options")?;
+  let votes = diesel::sql_query(
+    "SELECT poll_option_id, user_id, rank, created_at AT TIME ZONE 'UTC' AS created_at \
+     FROM poll_votes WHERE poll_id = ANY($1) ORDER BY poll_id, poll_option_id, created_at, user_id NULLS LAST",
+  )
+  .bind::<Array<BigInt>, _>(&poll_ids)
+  .load::<SourcePollVote>(source)
+  .await
+  .context("failed to batch-read Discourse poll votes")?;
+  let mut votes_by_option = HashMap::<i64, Vec<HistoricalPollVote>>::new();
+  for vote in votes {
+    votes_by_option
+      .entry(vote.poll_option_id)
+      .or_default()
+      .push(HistoricalPollVote {
+        source_user_id: vote.user_id,
+        rank: vote.rank,
+        created_at: vote.created_at,
+      });
+  }
+  let mut options_by_poll = HashMap::<i64, Vec<HistoricalPollOption>>::new();
+  for option in options {
+    options_by_poll
+      .entry(option.poll_id)
+      .or_default()
+      .push(HistoricalPollOption {
         source_option_id: option.id,
         label: html_text(&option.html),
-        votes: votes
-          .into_iter()
-          .map(|vote| HistoricalPollVote {
-            source_user_id: vote.user_id,
-            rank: vote.rank,
-            created_at: vote.created_at,
-          })
-          .collect(),
+        votes: votes_by_option.remove(&option.id).unwrap_or_default(),
       });
-    }
+  }
+  let mut reports_by_post = HashMap::<i32, Vec<HistoricalPollReport>>::new();
+  for poll in polls {
     let is_closed =
       poll.status == 1 || poll.close_at.is_some_and(|close_at| close_at <= Utc::now());
-    reports.push(HistoricalPollReport {
-      source_poll_id: poll.id,
-      source_post_id: i64::from(source_post_id),
-      prompt: poll
-        .title
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| poll.name),
-      status: poll.status,
-      results_visibility: poll.results,
-      is_closed,
-      // Discourse `on_vote` results are only visible to voters and the poll
-      // author while open, so they cannot be copied into public content. Both
-      // `on_vote` and `on_close` become public after close_at/status closes the
-      // poll. `staff_only` results remain private even after closing.
-      show_public_results: poll.results == 0 || (matches!(poll.results, 1 | 2) && is_closed),
-      options: option_reports,
-    });
+    reports_by_post
+      .entry(poll.post_id as i32)
+      .or_default()
+      .push(HistoricalPollReport {
+        source_poll_id: poll.id,
+        source_post_id: i64::from(poll.post_id),
+        prompt: poll
+          .title
+          .filter(|title| !title.trim().is_empty())
+          .unwrap_or_else(|| poll.name),
+        status: poll.status,
+        results_visibility: poll.results,
+        is_closed,
+        // Discourse `on_vote` results are only visible to voters and the poll
+        // author while open, so they cannot be copied into public content. Both
+        // `on_vote` and `on_close` become public after close_at/status closes the
+        // poll. `staff_only` results remain private even after closing.
+        show_public_results: poll.results == 0 || (matches!(poll.results, 1 | 2) && is_closed),
+        options: options_by_poll.remove(&poll.id).unwrap_or_default(),
+      });
   }
-  Ok(reports)
+  Ok(reports_by_post)
 }
 
 fn append_historical_polls(raw: &str, polls: &[HistoricalPollReport]) -> String {
@@ -5401,7 +6382,7 @@ async fn resolve_community_name(
   source_id: i32,
   reserved: &HashSet<String>,
 ) -> Result<String> {
-  let base = normalize_username(source_name, source_id);
+  let base = normalize_community_name(source_name, source_id);
   let existing = Community::read_from_name(pool, &base, None, Some(site_id), false)
     .await
     .map_err(convert_lemmy_error)?
@@ -5433,7 +6414,7 @@ async fn resolve_multi_community_name(
   source_id: i32,
   reserved: &HashSet<String>,
 ) -> Result<String> {
-  let base = normalize_username(source_name, source_id);
+  let base = normalize_community_name(source_name, source_id);
   if MultiCommunity::read_from_name(pool, &base, None, Some(site_id), false)
     .await
     .map_err(convert_lemmy_error)?
@@ -5477,7 +6458,7 @@ fn descendant_category_ids(root: i32, categories: &[SourceCategory]) -> Vec<i32>
 async fn load_target_site(pool: &mut DbPool<'_>, site_id: LocalSiteId) -> Result<TargetSite> {
   let conn = &mut lemmy_diesel_utils::connection::get_conn(pool).await?;
   diesel::sql_query(
-    "SELECT s.id AS site_id, s.instance_id, ls.hostname, ls.federation_enabled, \
+    "SELECT s.id AS site_id, s.instance_id, ls.system_account, ls.hostname, ls.federation_enabled, \
      ls.file_upload_disabled, ls.file_max_upload_size_bytes, ls.file_allowed_mime_types \
      FROM local_site ls \
      JOIN site s ON s.id = ls.site_id WHERE ls.id = $1",
@@ -5508,34 +6489,18 @@ async fn email_taken(pool: &mut DbPool<'_>, site_id: LocalSiteId, email: &str) -
 async fn resolve_username(
   pool: &mut DbPool<'_>,
   site_id: LocalSiteId,
-  normalized: &str,
-  source_id: i32,
-  policy: AccountConflictPolicy,
-  reserved: &mut HashSet<String>,
+  source_username: &str,
+  reserved: &HashSet<String>,
 ) -> Result<Option<String>> {
-  let mut candidate = normalized.to_string();
-  if !username_taken(pool, site_id, &candidate, reserved).await? {
-    return Ok(Some(candidate));
-  }
-  match policy {
-    AccountConflictPolicy::Report | AccountConflictPolicy::Skip => Ok(None),
-    AccountConflictPolicy::Rename => {
-      candidate = renamed_username(normalized, source_id)?;
-      if username_taken(pool, site_id, &candidate, reserved).await? {
-        bail!("deterministic username alias {candidate} is already taken");
-      }
-      Ok(Some(candidate))
-    }
+  if username_taken(pool, site_id, source_username, reserved).await? {
+    Ok(None)
+  } else {
+    Ok(Some(source_username.to_string()))
   }
 }
 
-fn renamed_username(normalized: &str, source_id: i32) -> Result<String> {
-  let suffix = format!("_d{source_id}");
-  let prefix_len = 20_usize.saturating_sub(suffix.len());
-  let mut candidate = normalized.chars().take(prefix_len).collect::<String>();
-  candidate.push_str(&suffix);
-  is_valid_local_actor_name(&candidate, false).map_err(convert_lemmy_error)?;
-  Ok(candidate)
+fn username_reservation_key(username: &str) -> String {
+  username.to_lowercase()
 }
 
 async fn username_taken(
@@ -5545,7 +6510,7 @@ async fn username_taken(
   reserved: &HashSet<String>,
 ) -> Result<bool> {
   Ok(
-    reserved.contains(candidate)
+    reserved.contains(&username_reservation_key(candidate))
       || Person::read_from_name(pool, candidate, None, Some(site_id), false)
         .await
         .map_err(convert_lemmy_error)?
@@ -5566,7 +6531,46 @@ fn convert_lemmy_error(error: lemmy_utils::error::LemmyError) -> anyhow::Error {
   anyhow!(error.to_string())
 }
 
-fn normalize_username(source: &str, source_id: i32) -> String {
+async fn update_mapped_person_username(
+  pool: &mut DbPool<'_>,
+  site_id: LocalSiteId,
+  target_id: i64,
+  source_username: &str,
+  protocol_and_hostname: &str,
+) -> Result<()> {
+  #[derive(QueryableByName)]
+  struct NameTaken {
+    #[diesel(sql_type = Bool)]
+    taken: bool,
+  }
+
+  let target_person_id = lemmy_db_schema_file::PersonId(target_id as i32);
+  let taken = diesel::sql_query(
+    "SELECT EXISTS (SELECT 1 FROM person \
+     WHERE origin_local_site_id = $1 AND lower(name) = lower($2) AND id <> $3) AS taken",
+  )
+  .bind::<Integer, _>(site_id.0)
+  .bind::<Text, _>(source_username)
+  .bind::<Integer, _>(target_person_id.0)
+  .get_result::<NameTaken>(&mut get_conn(pool).await?)
+  .await?
+  .taken;
+  if taken {
+    bail!(
+      "cannot restore source username {source_username:?} for already imported account {target_id}; another account uses that name"
+    );
+  }
+
+  let actor_id = Person::generate_local_actor_url(source_username, protocol_and_hostname)
+    .map_err(convert_lemmy_error)?;
+  update_imported_person_username(pool, site_id, target_person_id, source_username, actor_id)
+    .await
+    .map_err(convert_lemmy_error)
+    .context("failed to restore an imported account's original username")?;
+  Ok(())
+}
+
+fn normalize_community_name(source: &str, source_id: i32) -> String {
   let mut result = String::new();
   let mut previous_separator = false;
   for character in source.chars() {

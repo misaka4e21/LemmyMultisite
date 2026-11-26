@@ -4,6 +4,7 @@ use crate::{
     comment::{Comment, CommentActions, CommentInsertForm, CommentLikeForm},
     community::{Community, CommunityInsertForm},
     community_tag::{CommunityTag, CommunityTagInsertForm},
+    local_site::LocalSite,
     local_user::{LocalUser, LocalUserInsertForm},
     multi_community::{MultiCommunity, MultiCommunityInsertForm},
     person::{Person, PersonActions, PersonInsertForm},
@@ -14,13 +15,15 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 use diesel::{
-  OptionalExtension, QueryableByName,
-  sql_types::{BigInt, Bool, Integer, Text, Timestamptz},
+  ExpressionMethods, OptionalExtension, QueryDsl, QueryableByName,
+  dsl::insert_into,
+  sql_types::{Array, BigInt, Bool, Integer, Nullable, Text, Timestamptz},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use lemmy_db_schema_file::{
   PersonId,
   newtypes::{CommentId, LanguageId, LocalSiteId, PostId, PrivateMessageId},
+  schema::person,
 };
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
@@ -34,6 +37,372 @@ pub struct DiscourseImportRun {
   pub id: i64,
   #[diesel(sql_type = Text)]
   pub status: String,
+}
+
+/// The source and target fields needed to insert one imported discussion reply.
+pub struct ImportedDiscussionComment {
+  pub source_id: String,
+  pub creator_id: i32,
+  pub post_id: i32,
+  pub community_id: i32,
+  pub content: String,
+  pub published_at: DateTime<Utc>,
+  pub updated_at: Option<DateTime<Utc>>,
+  pub deleted: bool,
+  pub ap_id: String,
+  pub parent_path: Option<String>,
+}
+
+pub struct ImportedDiscussionTopic {
+  pub source_topic_id: String,
+  pub source_post_id: String,
+  pub name: String,
+  pub creator_id: i32,
+  pub community_id: i32,
+  pub body: String,
+  pub locked: bool,
+  pub published_at: DateTime<Utc>,
+  pub updated_at: Option<DateTime<Utc>>,
+  pub deleted: bool,
+  pub ap_id: String,
+}
+
+#[derive(QueryableByName)]
+pub struct ImportedDiscussionTopicTarget {
+  #[diesel(sql_type = Text)]
+  pub source_topic_id: String,
+  #[diesel(sql_type = Text)]
+  pub source_post_id: String,
+  #[diesel(sql_type = Integer)]
+  pub target_id: i32,
+}
+
+#[derive(QueryableByName)]
+pub struct ImportedDiscussionCommentTarget {
+  #[diesel(sql_type = Text)]
+  pub source_id: String,
+  #[diesel(sql_type = Integer)]
+  pub target_id: i32,
+  #[diesel(sql_type = Text)]
+  pub path: String,
+}
+
+pub async fn create_imported_discussion_topics(
+  pool: &mut DbPool<'_>,
+  run_id: i64,
+  local_site_id: LocalSiteId,
+  topics: &[ImportedDiscussionTopic],
+) -> LemmyResult<Vec<ImportedDiscussionTopicTarget>> {
+  if topics.is_empty() {
+    return Ok(Vec::new());
+  }
+  let source_topic_ids = topics
+    .iter()
+    .map(|topic| topic.source_topic_id.clone())
+    .collect::<Vec<_>>();
+  let source_post_ids = topics
+    .iter()
+    .map(|topic| topic.source_post_id.clone())
+    .collect::<Vec<_>>();
+  let names = topics
+    .iter()
+    .map(|topic| topic.name.clone())
+    .collect::<Vec<_>>();
+  let creator_ids = topics
+    .iter()
+    .map(|topic| topic.creator_id)
+    .collect::<Vec<_>>();
+  let community_ids = topics
+    .iter()
+    .map(|topic| topic.community_id)
+    .collect::<Vec<_>>();
+  let bodies = topics
+    .iter()
+    .map(|topic| topic.body.clone())
+    .collect::<Vec<_>>();
+  let locked = topics.iter().map(|topic| topic.locked).collect::<Vec<_>>();
+  let published_at = topics
+    .iter()
+    .map(|topic| topic.published_at)
+    .collect::<Vec<_>>();
+  let updated_at = topics
+    .iter()
+    .map(|topic| topic.updated_at)
+    .collect::<Vec<_>>();
+  let deleted = topics.iter().map(|topic| topic.deleted).collect::<Vec<_>>();
+  let ap_ids = topics
+    .iter()
+    .map(|topic| topic.ap_id.clone())
+    .collect::<Vec<_>>();
+
+  let conn = &mut get_conn(pool).await?;
+  conn
+    .transaction::<Vec<ImportedDiscussionTopicTarget>, lemmy_utils::error::LemmyError, _>(
+      async |conn| {
+        let targets = diesel::sql_query(
+          "WITH input AS ( \
+             SELECT * FROM unnest( \
+               $1::text[], $2::text[], $3::text[], $4::integer[], $5::integer[], \
+               $6::text[], $7::boolean[], $8::timestamptz[], $9::timestamptz[], \
+               $10::boolean[], $11::text[] \
+             ) AS rows(source_topic_id, source_post_id, name, creator_id, community_id, \
+               body, locked, published_at, updated_at, deleted, ap_id) \
+           ), inserted AS ( \
+             INSERT INTO post (name, creator_id, community_id, body, locked, published_at, \
+               updated_at, deleted, ap_id, local, origin_local_site_id) \
+             SELECT name, creator_id, community_id, body, locked, published_at, updated_at, \
+               deleted, ap_id::varchar, TRUE, $12 FROM input \
+             RETURNING id, ap_id \
+           ) \
+           SELECT input.source_topic_id, input.source_post_id, inserted.id AS target_id \
+           FROM inserted JOIN input ON input.ap_id = inserted.ap_id",
+        )
+        .bind::<Array<Text>, _>(&source_topic_ids)
+        .bind::<Array<Text>, _>(&source_post_ids)
+        .bind::<Array<Text>, _>(&names)
+        .bind::<Array<Integer>, _>(&creator_ids)
+        .bind::<Array<Integer>, _>(&community_ids)
+        .bind::<Array<Text>, _>(&bodies)
+        .bind::<Array<Bool>, _>(&locked)
+        .bind::<Array<Timestamptz>, _>(&published_at)
+        .bind::<Array<Nullable<Timestamptz>>, _>(&updated_at)
+        .bind::<Array<Bool>, _>(&deleted)
+        .bind::<Array<Text>, _>(&ap_ids)
+        .bind::<Integer, _>(local_site_id.0)
+        .load::<ImportedDiscussionTopicTarget>(conn)
+        .await?;
+        if targets.len() != topics.len() {
+          return Err(LemmyErrorType::CouldntCreate.into());
+        }
+
+        let target_ids = targets
+          .iter()
+          .map(|target| target.target_id)
+          .collect::<Vec<_>>();
+        let mapped_source_topic_ids = targets
+          .iter()
+          .map(|target| target.source_topic_id.clone())
+          .collect::<Vec<_>>();
+        let mapped_source_post_ids = targets
+          .iter()
+          .map(|target| target.source_post_id.clone())
+          .collect::<Vec<_>>();
+        let source_mapping_count = diesel::sql_query(
+          "INSERT INTO discourse_import_mapping (run_id, entity_type, source_id, target_id) \
+           SELECT $1, mappings.entity_type, mappings.source_id, mappings.target_id::bigint \
+           FROM ( \
+             SELECT 'topic'::text AS entity_type, source_topic_id AS source_id, target_id \
+             FROM unnest($2::text[], $3::integer[]) AS topics(source_topic_id, target_id) \
+             UNION ALL \
+             SELECT 'source_discussion_post'::text, source_post_id, target_id \
+             FROM unnest($4::text[], $3::integer[]) AS posts(source_post_id, target_id) \
+           ) mappings \
+           ON CONFLICT (run_id, entity_type, source_id) DO UPDATE \
+             SET target_id = EXCLUDED.target_id \
+             WHERE discourse_import_mapping.target_id = EXCLUDED.target_id",
+        )
+        .bind::<BigInt, _>(run_id)
+        .bind::<Array<Text>, _>(&mapped_source_topic_ids)
+        .bind::<Array<Integer>, _>(&target_ids)
+        .bind::<Array<Text>, _>(&mapped_source_post_ids)
+        .execute(conn)
+        .await?;
+        if source_mapping_count != topics.len() * 2 {
+          return Err(
+            LemmyErrorType::Unknown(
+              "one or more imported topic mappings conflict with an existing target".to_string(),
+            )
+            .into(),
+          );
+        }
+
+        diesel::sql_query(
+          "INSERT INTO post_site (local_site_id, post_id) \
+           SELECT $1, target_id FROM unnest($2::integer[]) AS targets(target_id) \
+           ON CONFLICT (local_site_id, post_id) DO NOTHING",
+        )
+        .bind::<Integer, _>(local_site_id.0)
+        .bind::<Array<Integer>, _>(&target_ids)
+        .execute(conn)
+        .await?;
+        Ok(targets)
+      },
+    )
+    .await
+}
+
+pub async fn record_import_mappings(
+  pool: &mut DbPool<'_>,
+  run_id: i64,
+  entity_type: &str,
+  source_ids: &[String],
+  target_ids: &[i64],
+) -> LemmyResult<()> {
+  if source_ids.len() != target_ids.len() {
+    return Err(LemmyErrorType::InvalidName.into());
+  }
+  if source_ids.is_empty() {
+    return Ok(());
+  }
+  let conn = &mut get_conn(pool).await?;
+  let mapped_count = diesel::sql_query(
+    "INSERT INTO discourse_import_mapping (run_id, entity_type, source_id, target_id) \
+     SELECT $1, $2, source_id, target_id FROM unnest($3::text[], $4::bigint[]) \
+       AS mappings(source_id, target_id) \
+     ON CONFLICT (run_id, entity_type, source_id) DO UPDATE \
+       SET target_id = EXCLUDED.target_id \
+       WHERE discourse_import_mapping.target_id = EXCLUDED.target_id",
+  )
+  .bind::<BigInt, _>(run_id)
+  .bind::<Text, _>(entity_type)
+  .bind::<Array<Text>, _>(source_ids)
+  .bind::<Array<BigInt>, _>(target_ids)
+  .execute(conn)
+  .await?;
+  if mapped_count != source_ids.len() {
+    return Err(
+      LemmyErrorType::Unknown(format!(
+        "one or more imported {entity_type} mappings conflict with an existing target"
+      ))
+      .into(),
+    );
+  }
+  Ok(())
+}
+
+/// Batch-create discussion replies without per-comment transactions or media
+/// synchronization. Media references are rewritten after all uploads exist.
+pub async fn create_imported_discussion_comments(
+  pool: &mut DbPool<'_>,
+  run_id: i64,
+  local_site_id: LocalSiteId,
+  comments: &[ImportedDiscussionComment],
+) -> LemmyResult<Vec<ImportedDiscussionCommentTarget>> {
+  if comments.is_empty() {
+    return Ok(Vec::new());
+  }
+  let source_ids = comments
+    .iter()
+    .map(|comment| comment.source_id.clone())
+    .collect::<Vec<_>>();
+  let creator_ids = comments
+    .iter()
+    .map(|comment| comment.creator_id)
+    .collect::<Vec<_>>();
+  let post_ids = comments
+    .iter()
+    .map(|comment| comment.post_id)
+    .collect::<Vec<_>>();
+  let community_ids = comments
+    .iter()
+    .map(|comment| comment.community_id)
+    .collect::<Vec<_>>();
+  let contents = comments
+    .iter()
+    .map(|comment| comment.content.clone())
+    .collect::<Vec<_>>();
+  let published_at = comments
+    .iter()
+    .map(|comment| comment.published_at)
+    .collect::<Vec<_>>();
+  let updated_at = comments
+    .iter()
+    .map(|comment| comment.updated_at)
+    .collect::<Vec<_>>();
+  let deleted = comments
+    .iter()
+    .map(|comment| comment.deleted)
+    .collect::<Vec<_>>();
+  let ap_ids = comments
+    .iter()
+    .map(|comment| comment.ap_id.clone())
+    .collect::<Vec<_>>();
+  let parent_paths = comments
+    .iter()
+    .map(|comment| comment.parent_path.clone())
+    .collect::<Vec<_>>();
+
+  let conn = &mut get_conn(pool).await?;
+  conn
+    .transaction::<Vec<ImportedDiscussionCommentTarget>, lemmy_utils::error::LemmyError, _>(
+      async |conn| {
+        let targets = diesel::sql_query(
+          "WITH input AS ( \
+             SELECT * FROM unnest( \
+               $1::text[], $2::integer[], $3::integer[], $4::integer[], $5::text[], \
+               $6::timestamptz[], $7::timestamptz[], $8::boolean[], $9::text[], $10::text[] \
+             ) AS rows(source_id, creator_id, post_id, community_id, content, \
+               published_at, updated_at, deleted, ap_id, parent_path) \
+           ), inserted AS ( \
+             INSERT INTO comment (creator_id, post_id, community_id, content, published_at, \
+               updated_at, deleted, ap_id, local, origin_local_site_id, path) \
+             SELECT creator_id, post_id, community_id, content, published_at, updated_at, \
+               deleted, ap_id::varchar, TRUE, $11, COALESCE(parent_path, '0')::ltree \
+             FROM input RETURNING id, ap_id, path \
+           ) \
+           SELECT input.source_id, inserted.id AS target_id, inserted.path::text AS path \
+           FROM inserted JOIN input ON input.ap_id = inserted.ap_id",
+        )
+        .bind::<Array<Text>, _>(&source_ids)
+        .bind::<Array<Integer>, _>(&creator_ids)
+        .bind::<Array<Integer>, _>(&post_ids)
+        .bind::<Array<Integer>, _>(&community_ids)
+        .bind::<Array<Text>, _>(&contents)
+        .bind::<Array<Timestamptz>, _>(&published_at)
+        .bind::<Array<Nullable<Timestamptz>>, _>(&updated_at)
+        .bind::<Array<Bool>, _>(&deleted)
+        .bind::<Array<Text>, _>(&ap_ids)
+        .bind::<Array<Nullable<Text>>, _>(&parent_paths)
+        .bind::<Integer, _>(local_site_id.0)
+        .load::<ImportedDiscussionCommentTarget>(conn)
+        .await?;
+        if targets.len() != comments.len() {
+          return Err(LemmyErrorType::CouldntCreate.into());
+        }
+
+        let target_ids = targets
+          .iter()
+          .map(|target| target.target_id)
+          .collect::<Vec<_>>();
+        let mapped_source_ids = targets
+          .iter()
+          .map(|target| target.source_id.clone())
+          .collect::<Vec<_>>();
+        let mapped_count = diesel::sql_query(
+          "INSERT INTO discourse_import_mapping (run_id, entity_type, source_id, target_id) \
+           SELECT $1, 'source_discussion_post', source_id, target_id::bigint \
+           FROM unnest($2::text[], $3::integer[]) AS mappings(source_id, target_id) \
+           ON CONFLICT (run_id, entity_type, source_id) DO UPDATE \
+             SET target_id = EXCLUDED.target_id \
+             WHERE discourse_import_mapping.target_id = EXCLUDED.target_id",
+        )
+        .bind::<BigInt, _>(run_id)
+        .bind::<Array<Text>, _>(&mapped_source_ids)
+        .bind::<Array<Integer>, _>(&target_ids)
+        .execute(conn)
+        .await?;
+        if mapped_count != comments.len() {
+          return Err(
+            LemmyErrorType::Unknown(
+              "one or more imported reply mappings conflict with an existing target".to_string(),
+            )
+            .into(),
+          );
+        }
+
+        diesel::sql_query(
+          "INSERT INTO comment_site (local_site_id, comment_id) \
+           SELECT $1, target_id FROM unnest($2::integer[]) AS targets(target_id) \
+           ON CONFLICT (local_site_id, comment_id) DO NOTHING",
+        )
+        .bind::<Integer, _>(local_site_id.0)
+        .bind::<Array<Integer>, _>(&target_ids)
+        .execute(conn)
+        .await?;
+        Ok(targets)
+      },
+    )
+    .await
 }
 
 /// Whether a phase reached a durable completed state for this run.
@@ -53,6 +422,38 @@ pub async fn phase_completed(pool: &mut DbPool<'_>, run_id: i64, phase: &str) ->
       .optional()?
       .is_some_and(|phase| phase.status == "completed"),
   )
+}
+
+/// Return a durable phase report only when the phase completed successfully.
+pub async fn completed_phase_report(
+  pool: &mut DbPool<'_>,
+  site_id: LocalSiteId,
+  _source_fingerprint: &str,
+  phase: &str,
+  report_key: &str,
+) -> LemmyResult<Option<serde_json::Value>> {
+  #[derive(QueryableByName)]
+  struct PhaseReport {
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Jsonb>)]
+    report: Option<serde_json::Value>,
+  }
+  let conn = &mut get_conn(pool).await?;
+  let row = diesel::sql_query(
+    "SELECT latest.report -> $3 AS report \
+     FROM ( \
+       SELECT id, report FROM discourse_import_run \
+       WHERE local_site_id = $1 ORDER BY updated_at DESC, id DESC LIMIT 1 \
+     ) latest \
+     JOIN discourse_import_phase p ON p.run_id = latest.id \
+     WHERE p.phase = $2 AND p.status = 'completed'",
+  )
+  .bind::<Integer, _>(site_id.0)
+  .bind::<Text, _>(phase)
+  .bind::<Text, _>(report_key)
+  .get_result::<PhaseReport>(conn)
+  .await
+  .optional()?;
+  Ok(row.and_then(|row| row.report))
 }
 
 /// Create the site-owned identity and its source mapping atomically.
@@ -77,8 +478,15 @@ pub async fn create_imported_account(
   let conn = &mut get_conn(pool).await?;
   conn
     .transaction::<(Person, LocalUser), lemmy_utils::error::LemmyError, _>(async |conn| {
+      LocalSite::lock_actor_name_changes(conn, local_site_id).await?;
+      // Discourse usernames can be valid source identities while failing
+      // Lemmy's public signup-name policy. Imports preserve the source value;
+      // ordinary account creation continues to use Person::create validation.
+      let person = insert_into(person::table)
+        .values(person_form)
+        .get_result::<Person>(conn)
+        .await?;
       let inner_pool = &mut conn.into();
-      let person = Person::create(inner_pool, person_form).await?;
       ensure_local_person_site(inner_pool, local_site_id, person.id).await?;
       let mut local_user_form = local_user_form.clone();
       local_user_form.person_id = person.id;
@@ -96,6 +504,31 @@ pub async fn create_imported_account(
       )
       .await?;
       Ok((person, local_user))
+    })
+    .await
+}
+
+/// Update a previously imported username without rewriting the source value.
+pub async fn update_imported_person_username(
+  pool: &mut DbPool<'_>,
+  local_site_id: LocalSiteId,
+  person_id: PersonId,
+  name: &str,
+  ap_id: lemmy_diesel_utils::dburl::DbUrl,
+) -> LemmyResult<Person> {
+  let conn = &mut get_conn(pool).await?;
+  conn
+    .transaction::<Person, lemmy_utils::error::LemmyError, _>(async |conn| {
+      LocalSite::lock_actor_name_changes(conn, local_site_id).await?;
+      diesel::update(
+        person::table
+          .find(person_id)
+          .filter(person::origin_local_site_id.eq(local_site_id)),
+      )
+      .set((person::name.eq(name), person::ap_id.eq(ap_id)))
+      .get_result::<Person>(conn)
+      .await
+      .map_err(Into::into)
     })
     .await
 }
@@ -535,13 +968,22 @@ pub async fn get_or_create_run(
     return Err(LemmyErrorType::InvalidName.into());
   }
   let conn = &mut get_conn(pool).await?;
+  let existing = diesel::sql_query(
+    "SELECT id, status FROM discourse_import_run \
+     WHERE local_site_id = $1 ORDER BY updated_at DESC, id DESC LIMIT 1",
+  )
+  .bind::<Integer, _>(site_id.0)
+  .get_result::<DiscourseImportRun>(conn)
+  .await
+  .optional()?;
+
+  if let Some(run) = existing {
+    return Ok(run);
+  }
+
   diesel::sql_query(
     "INSERT INTO discourse_import_run (local_site_id, source_fingerprint_sha256, source_version, source_schema_version) \
-     VALUES ($1, lower($2), $3, $4) \
-     ON CONFLICT (local_site_id, source_fingerprint_sha256) DO UPDATE SET updated_at = now() \
-       WHERE discourse_import_run.source_version = EXCLUDED.source_version \
-         AND discourse_import_run.source_schema_version = EXCLUDED.source_schema_version \
-     RETURNING id, status",
+     VALUES ($1, lower($2), $3, $4) RETURNING id, status",
   )
   .bind::<Integer, _>(site_id.0)
   .bind::<Text, _>(fingerprint)
@@ -590,40 +1032,26 @@ pub async fn record_mapping(
   target_id: i64,
 ) -> LemmyResult<()> {
   let conn = &mut get_conn(pool).await?;
-  conn.transaction::<(), lemmy_utils::error::LemmyError, _>(async |conn| {
-    diesel::sql_query(
-      "INSERT INTO discourse_import_mapping (run_id, entity_type, source_id, target_id) \
-       VALUES ($1, $2, $3, $4) ON CONFLICT (run_id, entity_type, source_id) DO NOTHING",
-    )
-    .bind::<BigInt, _>(run_id)
-    .bind::<Text, _>(entity_type)
-    .bind::<Text, _>(source_id)
-    .bind::<BigInt, _>(target_id)
-    .execute(conn)
-    .await?;
-    #[derive(QueryableByName)]
-    struct Existing {
-      #[diesel(sql_type = BigInt)]
-      target_id: i64,
-    }
-    let existing = diesel::sql_query(
-      "SELECT target_id FROM discourse_import_mapping WHERE run_id = $1 AND entity_type = $2 AND source_id = $3 FOR UPDATE",
-    )
-    .bind::<BigInt, _>(run_id)
-    .bind::<Text, _>(entity_type)
-    .bind::<Text, _>(source_id)
-    .get_result::<Existing>(conn)
-    .await?;
-    if existing.target_id != target_id {
-      return Err(LemmyErrorType::Unknown(format!(
-        "source mapping conflict for {entity_type} {source_id}: existing target {}, requested target {target_id}",
-        existing.target_id
-      ))
-      .into());
-    }
-    Ok(())
-  })
-  .await
+  let affected = diesel::sql_query(
+    "INSERT INTO discourse_import_mapping (run_id, entity_type, source_id, target_id) \
+     VALUES ($1, $2, $3, $4) \
+     ON CONFLICT (run_id, entity_type, source_id) DO UPDATE \
+       SET target_id = EXCLUDED.target_id \
+       WHERE discourse_import_mapping.target_id = EXCLUDED.target_id",
+  )
+  .bind::<BigInt, _>(run_id)
+  .bind::<Text, _>(entity_type)
+  .bind::<Text, _>(source_id)
+  .bind::<BigInt, _>(target_id)
+  .execute(conn)
+  .await?;
+  if affected == 0 {
+    return Err(LemmyErrorType::Unknown(format!(
+      "source mapping conflict for {entity_type} {source_id}: an existing mapping has a different target than {target_id}"
+    ))
+    .into());
+  }
+  Ok(())
 }
 
 /// Read an existing source mapping before resuming an entity phase.

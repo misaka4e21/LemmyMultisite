@@ -3,12 +3,14 @@ use clap::{Parser, Subcommand};
 use flate2::read::GzDecoder;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::future::Future;
 use std::{
   collections::{BTreeMap, BTreeSet},
   fs::File,
   io::{BufRead, BufReader, Read, Write},
   path::{Component, Path, PathBuf},
   process::{Command, Stdio},
+  time::Instant,
 };
 
 mod accounts;
@@ -420,6 +422,9 @@ enum CommandLine {
     archive: PathBuf,
     #[arg(long, env = "DISCOURSE_RESTORE_DATABASE_URL")]
     database_url: String,
+    /// SQL to run after extensions and schemas are prepared, before restoring the dump.
+    #[arg(long, env = "DISCOURSE_PRE_RESTORE_SQL")]
+    pre_restore_sql: Option<PathBuf>,
     #[arg(long, default_value_t = DEFAULT_MAX_EXPANDED_BYTES)]
     max_expanded_bytes: u64,
   },
@@ -437,6 +442,9 @@ enum CommandLine {
     legacy_urls_output: Option<PathBuf>,
     #[arg(long)]
     report: Option<PathBuf>,
+    /// SQL to run after extensions and schemas are prepared, before restoring the dump.
+    #[arg(long, env = "DISCOURSE_PRE_RESTORE_SQL")]
+    pre_restore_sql: Option<PathBuf>,
     #[arg(long, default_value_t = DEFAULT_MAX_EXPANDED_BYTES)]
     max_expanded_bytes: u64,
   },
@@ -648,6 +656,7 @@ async fn main() -> Result<()> {
     CommandLine::RestoreSource {
       archive,
       database_url,
+      pre_restore_sql,
       max_expanded_bytes,
     } => {
       let preview_report = preview(&archive, 1, ConflictPolicy::Report, max_expanded_bytes)?;
@@ -658,6 +667,8 @@ async fn main() -> Result<()> {
         &archive,
         &database_url,
         &preview_report.required_extensions,
+        &preview_report.required_schemas,
+        pre_restore_sql.as_deref(),
         max_expanded_bytes,
       )?;
       println!(
@@ -678,6 +689,7 @@ async fn main() -> Result<()> {
       account_conflicts,
       legacy_urls_output,
       report,
+      pre_restore_sql,
       max_expanded_bytes,
     } => {
       anyhow::ensure!(site_id > 0, "--site-id must be a positive LocalSite ID");
@@ -687,6 +699,7 @@ async fn main() -> Result<()> {
         site_id,
         account_conflicts,
         legacy_urls_output.as_deref(),
+        pre_restore_sql.as_deref(),
         max_expanded_bytes,
       )
       .await?;
@@ -1082,12 +1095,59 @@ impl From<ConflictPolicy> for accounts::AccountConflictPolicy {
   }
 }
 
+async fn run_or_reuse_import_phase<T, F, Fut>(
+  phase: &str,
+  report_key: &str,
+  site_id: i32,
+  source_fingerprint: &str,
+  run: F,
+) -> Result<serde_json::Value>
+where
+  T: Serialize,
+  F: FnOnce() -> Fut,
+  Fut: Future<Output = Result<T>>,
+{
+  if let Some(report) =
+    accounts::completed_phase_report(site_id, source_fingerprint, phase, report_key).await?
+  {
+    let stored_status = report
+      .get("import_run_status")
+      .and_then(serde_json::Value::as_str);
+    let report_is_complete = !matches!(stored_status, Some("running" | "failed"))
+      && match phase {
+        // A completed phase row can still have unresolved posts. Reuse the
+        // discussion phase only when its durable report has no unresolved IDs;
+        // intentional deleted-category skips are recorded separately.
+        "discussions" => report
+          .get("unresolved_source_post_ids")
+          .and_then(serde_json::Value::as_array)
+          .is_some_and(|ids| ids.is_empty()),
+        // Interaction target eligibility changed; old successful reports may
+        // omit now-supported topic openers.
+        "interactions" => {
+          report
+            .get("importer_revision")
+            .and_then(serde_json::Value::as_u64)
+            == Some(3)
+        }
+        _ => true,
+      };
+    if report_is_complete {
+      eprintln!("[import-all] Phase {phase} already completed; reusing its saved report.");
+      return Ok(report);
+    }
+    eprintln!("[import-all] Phase {phase} has an incomplete saved report; rerunning it.");
+  }
+  serde_json::to_value(run().await?).context("failed to serialize import phase report")
+}
+
 async fn run_import_all(
   archive: &Path,
   source_database_url: &str,
   site_id: i32,
   account_conflicts: ConflictPolicy,
   legacy_urls_output: Option<&Path>,
+  pre_restore_sql: Option<&Path>,
   max_expanded_bytes: u64,
 ) -> Result<serde_json::Value> {
   let archive_name = archive
@@ -1113,6 +1173,8 @@ async fn run_import_all(
       &staging.path,
       source_database_url,
       &preview_report.required_extensions,
+      &preview_report.required_schemas,
+      pre_restore_sql,
       max_expanded_bytes,
     )?;
     eprintln!("[import-all] Discourse database restore complete.");
@@ -1142,91 +1204,216 @@ async fn run_import_all(
     .unwrap_or_default();
   let fingerprint = &preview_report.source_fingerprint_sha256;
   eprintln!("[import-all] Migrating accounts...");
-  let account_report = accounts::import_accounts(
-    source_database_url,
-    site_id,
-    fingerprint,
-    discourse_version,
-    schema_version,
-    account_conflicts.into(),
-  )
-  .await?;
-  if account_report.skipped_user_count > 0 && account_conflicts != ConflictPolicy::Skip {
-    let examples = account_report
-      .conflicts
-      .iter()
+  let phase_started = Instant::now();
+  let account_report =
+    run_or_reuse_import_phase("users", "accounts", site_id, fingerprint, || async {
+      accounts::import_accounts(
+        source_database_url,
+        site_id,
+        fingerprint,
+        discourse_version,
+        schema_version,
+        account_conflicts.into(),
+      )
+      .await
+    })
+    .await?;
+  eprintln!(
+    "[import-all] Accounts completed in {:.1}s.",
+    phase_started.elapsed().as_secs_f64()
+  );
+  let skipped_user_count = account_report["skipped_user_count"]
+    .as_u64()
+    .unwrap_or_default();
+  if skipped_user_count > 0 && account_conflicts != ConflictPolicy::Skip {
+    let examples = account_report["conflicts"]
+      .as_array()
+      .into_iter()
+      .flatten()
+      .filter_map(serde_json::Value::as_str)
       .take(5)
-      .cloned()
       .collect::<Vec<_>>()
       .join("; ");
     bail!(
       "account migration has {} unresolved conflicts; categories and later phases require every source account to be mapped. Re-run import-all with --account-conflicts rename to assign conflict-free names. Examples: {}",
-      account_report.skipped_user_count,
+      skipped_user_count,
       examples
     );
   }
-  if account_report.skipped_user_count > 0 {
+  if skipped_user_count > 0 {
     eprintln!(
       "[import-all] Skipped {} conflicting accounts by request; dependent content for those accounts may also be skipped.",
-      account_report.skipped_user_count
+      skipped_user_count
     );
   }
   eprintln!("[import-all] Migrating categories...");
-  let category_report = accounts::import_categories(
-    source_database_url,
+  let phase_started = Instant::now();
+  let category_report = run_or_reuse_import_phase(
+    "categories_multi_communities",
+    "categories",
     site_id,
     fingerprint,
-    discourse_version,
-    schema_version,
+    || async {
+      accounts::import_categories(
+        source_database_url,
+        site_id,
+        fingerprint,
+        discourse_version,
+        schema_version,
+      )
+      .await
+    },
   )
   .await?;
+  eprintln!(
+    "[import-all] Categories completed in {:.1}s.",
+    phase_started.elapsed().as_secs_f64()
+  );
   eprintln!("[import-all] Migrating discussions...");
-  let discussion_report = accounts::import_discussions(
-    source_database_url,
+  let phase_started = Instant::now();
+  let discussion_report = run_or_reuse_import_phase(
+    "discussions",
+    "discussions",
     site_id,
     fingerprint,
-    discourse_version,
-    schema_version,
+    || async {
+      accounts::import_discussions(
+        source_database_url,
+        site_id,
+        fingerprint,
+        discourse_version,
+        schema_version,
+      )
+      .await
+    },
   )
   .await?;
+  eprintln!(
+    "[import-all] Discussions completed in {:.1}s.",
+    phase_started.elapsed().as_secs_f64()
+  );
   eprintln!("[import-all] Migrating private messages...");
-  let private_message_report = accounts::import_private_messages(
-    source_database_url,
+  let phase_started = Instant::now();
+  let private_message_report = run_or_reuse_import_phase(
+    "private_messages",
+    "private_messages",
     site_id,
     fingerprint,
-    discourse_version,
-    schema_version,
+    || async {
+      accounts::import_private_messages(
+        source_database_url,
+        site_id,
+        fingerprint,
+        discourse_version,
+        schema_version,
+      )
+      .await
+    },
   )
   .await?;
+  eprintln!(
+    "[import-all] Private messages completed in {:.1}s.",
+    phase_started.elapsed().as_secs_f64()
+  );
+  if private_message_report["import_run_status"] != "completed" {
+    bail!(
+      "private-message phase did not complete: {} unresolved source PM posts and {} unresolved Chat messages (examples: PM {:?}, Chat {:?}); inspect the durable private_messages report, fix the source participants/account mappings or Chat tables, then rerun import-all",
+      private_message_report["unresolved_source_pm_post_ids"]
+        .as_array()
+        .map_or(0, Vec::len),
+      private_message_report["unresolved_chat_message_ids"]
+        .as_array()
+        .map_or(0, Vec::len),
+      private_message_report["unresolved_source_pm_post_ids"]
+        .as_array()
+        .map(|values| values.iter().take(10).collect::<Vec<_>>())
+        .unwrap_or_default(),
+      private_message_report["unresolved_chat_message_ids"]
+        .as_array()
+        .map(|values| values.iter().take(10).collect::<Vec<_>>())
+        .unwrap_or_default(),
+    );
+  }
   eprintln!("[import-all] Migrating interactions...");
-  let interaction_report = accounts::import_interactions(
-    source_database_url,
+  let phase_started = Instant::now();
+  let interaction_report = run_or_reuse_import_phase(
+    "interactions",
+    "interactions",
     site_id,
     fingerprint,
-    discourse_version,
-    schema_version,
+    || async {
+      accounts::import_interactions(
+        source_database_url,
+        site_id,
+        fingerprint,
+        discourse_version,
+        schema_version,
+      )
+      .await
+    },
   )
   .await?;
+  eprintln!(
+    "[import-all] Interactions completed in {:.1}s.",
+    phase_started.elapsed().as_secs_f64()
+  );
+  if interaction_report["import_run_status"] != "completed"
+    && interaction_report["import_run_status"] != "completed_with_skips"
+  {
+    bail!(
+      "interaction phase did not complete: {} likes and {} bookmarks still lack imported targets (examples: likes {:?}, bookmarks {:?}); inspect discussions and interaction reports, then rerun import-all",
+      interaction_report["unresolved_like_action_ids"]
+        .as_array()
+        .map_or(0, Vec::len),
+      interaction_report["unresolved_bookmark_ids"]
+        .as_array()
+        .map_or(0, Vec::len),
+      interaction_report["unresolved_like_action_ids"]
+        .as_array()
+        .map(|values| values.iter().take(10).collect::<Vec<_>>())
+        .unwrap_or_default(),
+      interaction_report["unresolved_bookmark_ids"]
+        .as_array()
+        .map(|values| values.iter().take(10).collect::<Vec<_>>())
+        .unwrap_or_default(),
+    );
+  }
   eprintln!("[import-all] Migrating tags...");
-  let tag_report = accounts::import_tags(
-    source_database_url,
-    site_id,
-    fingerprint,
-    discourse_version,
-    schema_version,
-  )
+  let phase_started = Instant::now();
+  let tag_report = run_or_reuse_import_phase("tags", "tags", site_id, fingerprint, || async {
+    accounts::import_tags(
+      source_database_url,
+      site_id,
+      fingerprint,
+      discourse_version,
+      schema_version,
+    )
+    .await
+  })
   .await?;
+  eprintln!(
+    "[import-all] Tags completed in {:.1}s.",
+    phase_started.elapsed().as_secs_f64()
+  );
   eprintln!("[import-all] Migrating media...");
-  let media_report = accounts::import_media(
-    &staging.path,
-    source_database_url,
-    site_id,
-    fingerprint,
-    discourse_version,
-    schema_version,
-    preview_report.upload_file_count,
-  )
+  let phase_started = Instant::now();
+  let media_report = run_or_reuse_import_phase("media", "media", site_id, fingerprint, || async {
+    accounts::import_media(
+      &staging.path,
+      source_database_url,
+      site_id,
+      fingerprint,
+      discourse_version,
+      schema_version,
+      preview_report.upload_file_count,
+    )
+    .await
+  })
   .await?;
+  eprintln!(
+    "[import-all] Media completed in {:.1}s.",
+    phase_started.elapsed().as_secs_f64()
+  );
 
   let legacy_urls_report = if let Some(output) = legacy_urls_output {
     eprintln!("[import-all] Exporting legacy URLs...");
@@ -1245,15 +1432,19 @@ async fn run_import_all(
     None
   };
   eprintln!("[import-all] Validating migration...");
-  let validation_report = accounts::validate_import(
-    source_database_url,
-    site_id,
-    fingerprint,
-    discourse_version,
-    schema_version,
-    preview_report.upload_file_count,
-  )
-  .await?;
+  let validation_report =
+    run_or_reuse_import_phase("validation", "validation", site_id, fingerprint, || async {
+      accounts::validate_import(
+        source_database_url,
+        site_id,
+        fingerprint,
+        discourse_version,
+        schema_version,
+        preview_report.upload_file_count,
+      )
+      .await
+    })
+    .await?;
   eprintln!("[import-all] All migration phases complete.");
 
   Ok(serde_json::json!({
@@ -1511,11 +1702,21 @@ fn restore_source_dump(
   archive: &Path,
   database_url: &str,
   required_extensions: &[String],
+  required_schemas: &[String],
+  pre_restore_sql: Option<&Path>,
   max_bytes: u64,
 ) -> Result<u64> {
   let (database_url, password) = database_connection_details(database_url)?;
   ensure_restore_database_empty(&database_url, password.as_deref())?;
-  create_restore_extensions(&database_url, password.as_deref(), required_extensions)?;
+  create_restore_prerequisites(
+    &database_url,
+    password.as_deref(),
+    required_extensions,
+    required_schemas,
+  )?;
+  if let Some(sql_path) = pre_restore_sql {
+    run_pre_restore_sql(&database_url, password.as_deref(), sql_path)?;
+  }
   let filename = archive
     .file_name()
     .and_then(|name| name.to_str())
@@ -1537,12 +1738,7 @@ fn restore_source_dump(
   } else {
     bail!("unsupported backup suffix; expected .tar.gz or .sql.gz");
   };
-  let extracted_dump = archive.is_dir().then(|| archive.join("dump.sql"));
-  let mut dump = if extracted_dump.is_none() {
-    Some(open_dump_reader(archive, dump_member.as_deref())?)
-  } else {
-    None
-  };
+  let mut dump = open_dump_reader(archive, dump_member.as_deref())?;
   let mut command = Command::new("psql");
   command.args([
     "--no-psqlrc",
@@ -1552,11 +1748,7 @@ fn restore_source_dump(
     "--dbname",
     &database_url,
   ]);
-  if let Some(path) = &extracted_dump {
-    command.args(["--file"]).arg(path);
-  } else {
-    command.stdin(Stdio::piped());
-  }
+  command.stdin(Stdio::piped());
   command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
   if let Some(password) = password {
     command.env("PGPASSWORD", password);
@@ -1564,39 +1756,24 @@ fn restore_source_dump(
   let mut child = command
     .spawn()
     .context("failed to launch psql; install PostgreSQL client tools")?;
-  let expanded_bytes = if let Some(path) = extracted_dump {
-    let expanded_bytes = std::fs::metadata(path)
-      .context("failed to inspect the extracted SQL dump")?
-      .len();
-    if expanded_bytes > max_bytes {
-      let _ = child.kill();
-      let _ = child.wait();
-      bail!("expanded SQL dump exceeds --max-expanded-bytes");
-    }
-    expanded_bytes
-  } else {
-    let Some(mut stdin) = child.stdin.take() else {
-      let _ = child.kill();
-      let _ = child.wait();
-      bail!("psql did not provide standard input");
-    };
-    let mut expanded_bytes = 0_u64;
-    let copy_result = copy_dump_to_psql(
-      dump
-        .as_mut()
-        .context("SQL dump stream is missing")?
-        .as_mut(),
-      &mut stdin,
-      max_bytes,
-      &mut expanded_bytes,
-    );
-    drop(stdin);
-    if copy_result.is_err() {
-      let _ = child.kill();
-    }
-    copy_result?;
-    expanded_bytes
+  let Some(mut stdin) = child.stdin.take() else {
+    let _ = child.kill();
+    let _ = child.wait();
+    bail!("psql did not provide standard input");
   };
+  let mut expanded_bytes = 0_u64;
+  let copy_result = copy_dump_to_psql(
+    dump.as_mut(),
+    &mut stdin,
+    max_bytes,
+    &mut expanded_bytes,
+    pre_restore_sql.is_some(),
+  );
+  drop(stdin);
+  if copy_result.is_err() {
+    let _ = child.kill();
+  }
+  copy_result?;
   let status = child.wait().context("failed waiting for psql restore")?;
   if !status.success() {
     bail!("psql failed to restore the archive into the source database");
@@ -1604,11 +1781,49 @@ fn restore_source_dump(
   Ok(expanded_bytes)
 }
 
-fn create_restore_extensions(
+fn run_pre_restore_sql(database_url: &str, password: Option<&str>, path: &Path) -> Result<()> {
+  let mut command = Command::new("psql");
+  command
+    .args([
+      "--no-psqlrc",
+      "--set=ON_ERROR_STOP=1",
+      "--single-transaction",
+      "--dbname",
+      database_url,
+      "--file",
+    ])
+    .arg(path)
+    .stdout(Stdio::inherit())
+    .stderr(Stdio::inherit());
+  if let Some(password) = password {
+    command.env("PGPASSWORD", password);
+  }
+  let status = command
+    .status()
+    .context("failed to launch psql for pre-restore SQL")?;
+  if !status.success() {
+    bail!(
+      "psql failed while executing pre-restore SQL from {}",
+      path.display()
+    );
+  }
+  Ok(())
+}
+
+fn create_restore_prerequisites(
   database_url: &str,
   password: Option<&str>,
-  extensions: &[String],
+  required_extensions: &[String],
+  required_schemas: &[String],
 ) -> Result<()> {
+  // Discourse dumps can refer to these extensions from types and indexes
+  // before their CREATE EXTENSION statements appear in the dump.
+  let mut extensions = BTreeSet::from([
+    "hstore".to_string(),
+    "pg_trgm".to_string(),
+    "vector".to_string(),
+  ]);
+  extensions.extend(required_extensions.iter().cloned());
   for extension in extensions {
     let statement = if extension == "vector" {
       "CREATE EXTENSION IF NOT EXISTS \"vector\" WITH SCHEMA public".to_string()
@@ -1640,6 +1855,38 @@ fn create_restore_extensions(
       );
     }
   }
+
+  let schemas = required_schemas
+    .iter()
+    .filter(|schema| schema.as_str() != "public")
+    .collect::<BTreeSet<_>>();
+  for schema in schemas {
+    let statement = format!("CREATE SCHEMA IF NOT EXISTS \"{schema}\"");
+    let mut command = Command::new("psql");
+    command
+      .args([
+        "--no-psqlrc",
+        "--set=ON_ERROR_STOP=1",
+        "--dbname",
+        database_url,
+        "--command",
+      ])
+      .arg(statement)
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped());
+    if let Some(password) = password {
+      command.env("PGPASSWORD", password);
+    }
+    let output = command
+      .output()
+      .context("failed to launch psql while creating required source schemas")?;
+    if !output.status.success() {
+      bail!(
+        "could not create required PostgreSQL schema {schema} before restore: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+      );
+    }
+  }
   Ok(())
 }
 
@@ -1659,7 +1906,7 @@ fn restore_database_is_empty(database_url: &str, password: Option<&str>) -> Resu
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') \
         AND n.nspname NOT LIKE 'pg_toast%' AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')) \
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace \
-      WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'public') \
+      WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'discourse_functions') \
         AND nspname NOT LIKE 'pg_toast%')";
   let mut command = Command::new("psql");
   command
@@ -1697,7 +1944,7 @@ fn prompt_clear_source_database_if_needed(database_url: &str) -> Result<bool> {
     return Ok(true);
   }
   eprintln!(
-    "The source database is not empty. Choose an action:\n  1) Clear the database and continue\n  2) Skip import\n  3) Cancel"
+    "The source database is not empty. Choose an action:\n  1) Clear it, then restore this archive and continue\n  2) Skip database restore and use the existing source database for migration\n  3) Cancel"
   );
   let mut answer = String::new();
   std::io::stdin()
@@ -1756,10 +2003,15 @@ fn copy_dump_to_psql(
   destination: &mut dyn Write,
   max_bytes: u64,
   expanded_bytes: &mut u64,
+  skip_discourse_functions: bool,
 ) -> Result<()> {
-  let mut buffer = [0_u8; 64 * 1024];
+  let mut reader = BufReader::new(dump);
+  let mut line = Vec::new();
+  let mut in_copy_data = false;
+  let mut skipping_discourse_function = false;
   loop {
-    let count = dump.read(&mut buffer)?;
+    line.clear();
+    let count = reader.read_until(b'\n', &mut line)?;
     if count == 0 {
       break;
     }
@@ -1769,7 +2021,60 @@ fn copy_dump_to_psql(
     if *expanded_bytes > max_bytes {
       bail!("expanded SQL dump exceeds --max-expanded-bytes");
     }
-    destination.write_all(&buffer[..count])?;
+    let content_end = line.len() - usize::from(line.ends_with(b"\n"));
+    let content_end = if content_end > 0 && line[content_end - 1] == b'\r' {
+      content_end - 1
+    } else {
+      content_end
+    };
+    let content = &line[..content_end];
+
+    if skipping_discourse_function {
+      if content.trim_ascii() == b"$$;" {
+        skipping_discourse_function = false;
+      }
+      continue;
+    }
+
+    if in_copy_data {
+      destination.write_all(&line)?;
+      if content.trim_ascii() == b"\\." {
+        in_copy_data = false;
+      }
+      continue;
+    }
+
+    if skip_discourse_functions
+      && content
+        .trim_ascii_start()
+        .starts_with(b"CREATE FUNCTION discourse_functions.")
+    {
+      skipping_discourse_function = true;
+      continue;
+    }
+
+    // PostgreSQL's plain pg_dump output includes `CREATE SCHEMA public;`,
+    // while a newly created database already has that schema. Keep the dump
+    // portable across PostgreSQL versions by making that one statement
+    // idempotent; extensions may already have been installed into public.
+    if content.trim_ascii().starts_with(b"CREATE SCHEMA ")
+      && !content
+        .trim_ascii()
+        .starts_with(b"CREATE SCHEMA IF NOT EXISTS ")
+    {
+      let leading = content.len() - content.trim_ascii_start().len();
+      let trailing = content.trim_ascii_end().len();
+      destination.write_all(&content[..leading])?;
+      destination.write_all(b"CREATE SCHEMA IF NOT EXISTS ")?;
+      destination.write_all(&content[leading + b"CREATE SCHEMA ".len()..trailing])?;
+      destination.write_all(&content[trailing..])?;
+      destination.write_all(&line[content_end..])?;
+    } else {
+      destination.write_all(&line)?;
+      if content.starts_with(b"COPY ") && content.trim_ascii_end().ends_with(b"FROM stdin;") {
+        in_copy_data = true;
+      }
+    }
   }
   Ok(())
 }

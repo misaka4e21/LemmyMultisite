@@ -41,6 +41,19 @@ pub enum UploadRegistration {
 }
 
 impl MediaObject {
+  pub async fn read_by_hash(
+    pool: &mut DbPool<'_>,
+    content_hash: &str,
+  ) -> LemmyResult<Option<Self>> {
+    let conn = &mut get_conn(pool).await?;
+    media_object::table
+      .filter(media_object::content_hash.eq(content_hash))
+      .first(conn)
+      .await
+      .optional()
+      .with_lemmy_type(LemmyErrorType::NotFound)
+  }
+
   /// Inserts a new media object, or returns the existing object with the same content hash.
   ///
   /// The boolean is true when this call created the object. Callers use the canonical alias from

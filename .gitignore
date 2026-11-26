@@ -36,3 +36,5 @@ bindings
 
 # diesel
 migrations/.diesel_lock
+docker/test-certs/
+docker/imports/

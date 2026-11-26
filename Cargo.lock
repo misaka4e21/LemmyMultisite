@@ -4714,6 +4714,7 @@ dependencies = [
  "clap",
  "diesel",
  "diesel-async",
+ "diesel_ltree",
  "flate2",
  "hex",
  "infer 0.22.0",

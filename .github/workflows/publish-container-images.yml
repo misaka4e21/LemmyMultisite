@@ -56,33 +56,3 @@ jobs:
             RUST_RELEASE_MODE=release
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
-
-      - name: Frontend image metadata
-        id: frontend-meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/misaka4e21/lemmymultisite-frontend
-          tags: |
-            type=ref,event=branch
-            type=ref,event=tag
-            type=sha,format=long
-
-      - name: Build and publish frontend image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/frontend.Dockerfile
-          build-contexts: |
-            frontend=https://github.com/misaka4e21/lemmyms-frontend.git#lemmy-ms
-          build-args: |
-            HTTP_PROXY=${{ secrets.NPM_PROXY }}
-            HTTPS_PROXY=${{ secrets.NPM_PROXY }}
-            http_proxy=${{ secrets.NPM_PROXY }}
-            https_proxy=${{ secrets.NPM_PROXY }}
-            NO_PROXY=
-            no_proxy=
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.frontend-meta.outputs.tags }}
-          labels: ${{ steps.frontend-meta.outputs.labels }}
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,mode=max,scope=frontend

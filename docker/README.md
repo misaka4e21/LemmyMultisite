@@ -22,26 +22,44 @@ Lemmy's needs, see [the image repository][image-repo].
 
 ## Container images
 
-GitHub Actions builds the Lemmy backend and `lemmyms-frontend` images and
-publishes them to GHCR on branch and release updates. The frontend source uses
-the `lemmy-ms` branch. Pull requests build both images without publishing them.
-The frontend build uses Node.js 22, Corepack, pnpm 10.26.0, and a writable Elm
-cache.
+GitHub Actions builds the Lemmy backend image and publishes it to GHCR on
+branch and release updates. Pull requests build the backend image without
+publishing it.
 
-The Compose deployment pulls matching backend and frontend images. Set
+The Compose deployment pulls the backend and frontend images. Set
 `LEMMY_IMAGE_TAG` to a published branch, release, or full commit SHA; its
-default is the `multisite` branch. A SHA tag pins both images to the same
-backend commit. Compose checks GHCR for the selected tag whenever services
-start.
+default is the `multisite` branch. Compose checks GHCR for the selected tag
+whenever services start. The frontend image is published separately by its
+own build pipeline.
 
-GHCR packages may be private by default. Make both packages public in GitHub
-package settings for unauthenticated pulls, or authenticate the deployment host
-to `ghcr.io` with a GitHub account and a token that can read packages.
+GHCR packages may be private by default. Make the required packages public in
+GitHub package settings for unauthenticated pulls, or authenticate the
+deployment host to `ghcr.io` with a GitHub account and a token that can read
+packages.
 
-To use an npm registry proxy in GitHub Actions, configure the repository secret
-`NPM_PROXY` with the proxy URL. If it is absent, the frontend build uses a direct
-connection. The same-origin public Nginx proxy serves the frontend and forwards
-API, media, discovery, and ActivityPub requests to Lemmy.
+### Local and Discourse import test stack
+
+The test Compose file and its local config are ignored because they can contain
+machine-specific paths, credentials, and archive settings. Copy the examples
+before use:
+
+```bash
+cd docker
+cp docker-compose.test.example.yml docker-compose.test.yml
+cp lemmy.test.example.hjson lemmy.test.hjson
+cp discourse-pre-restore.example.sql discourse-pre-restore.sql
+cp .env.discourse.example .env
+```
+
+Put test TLS certificate and key files under `docker/test-certs/` with names
+matching the `server_name` and certificate paths in `nginx.conf`. Put the
+Discourse backup archive under `docker/imports/` (or set
+`DISCOURSE_IMPORT_DIR` and `DISCOURSE_ARCHIVE`). Start the isolated stack with
+`docker compose -f docker-compose.test.yml up -d`; run the importer with
+`docker compose -f docker-compose.test.yml --profile discourse-import run --rm discourse-import`.
+
+The same-origin public Nginx proxy serves the frontend and forwards API, media,
+discovery, and ActivityPub requests to Lemmy.
 
 Keep the frontend and API behind the same external HTTPS hostname so
 authentication cookies and browser origin checks work correctly.

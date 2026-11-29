@@ -38,3 +38,8 @@ bindings
 migrations/.diesel_lock
 docker/test-certs/
 docker/imports/
+
+# Local Discourse import test configuration and data
+docker/docker-compose.test.yml
+docker/lemmy.test.hjson
+docker/.env.discourse.example.local

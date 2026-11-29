@@ -64,6 +64,37 @@ discovery, and ActivityPub requests to Lemmy.
 Keep the frontend and API behind the same external HTTPS hostname so
 authentication cookies and browser origin checks work correctly.
 
+### Embedding posts on external sites
+
+The proxy keeps `X-Frame-Options: SAMEORIGIN` for normal pages, but omits it
+for `/embed/post/...` so those embed pages can be framed by another origin. If
+an outer deployment proxy adds this header globally, make the exception there
+as well. For Nginx, use a URI-based header value and hide any upstream header
+for the embed route:
+
+```nginx
+http {
+  map $uri $frame_options {
+    default SAMEORIGIN;
+    ~^/embed/post(?:/|$) '';
+  }
+
+  server {
+    add_header X-Frame-Options $frame_options;
+
+    location ^~ /embed/post/ {
+      proxy_hide_header X-Frame-Options;
+      proxy_pass http://lemmyms_frontend;
+    }
+  }
+}
+```
+
+Replace `lemmyms_frontend` with the frontend upstream used by the deployment.
+Do not add a restrictive `frame-ancestors` policy to embed responses; if a
+Content Security Policy is configured globally, its `frame-ancestors` directive
+must also permit the intended embedding origins.
+
 ### Federation test stack
 
 The five-instance federation stack uses the published multisite backend and

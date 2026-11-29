@@ -1,10 +1,10 @@
-# Spec Delta
+# frontend-deployment Specification
 
 ## Purpose
 
 Defines how the self-hosted deployment serves the project frontend and exposes its backend APIs and federation resources under one public origin.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Deployment serves the project frontend
 The standard container deployment SHALL serve the production assets built from the `lemmyms-ui` application as the site's user interface.
@@ -32,15 +32,11 @@ The deployment SHALL return the frontend application document for valid client-s
 - **THEN** the deployment returns the frontend application document
 
 ### Requirement: Compose deploys published container images
-The standard Docker Compose deployment SHALL pull the backend and frontend images from GHCR using a configurable tag, and the image publication workflow SHALL publish both branch and commit SHA tags.
+The standard Docker Compose deployment SHALL pull the backend and frontend images from GHCR using one configurable tag that is published for both packages. Each repository's image publication workflow SHALL publish branch and full commit SHA tags for its own image.
 
-#### Scenario: Deploy a selected image revision
-- **WHEN** an operator starts the standard Compose deployment with an image tag selected
+#### Scenario: Deploy a tag shared by both image packages
+- **WHEN** an operator starts the standard Compose deployment with a tag published by both image workflows
 - **THEN** Compose pulls the matching backend and frontend images from GHCR
-
-#### Scenario: Select a commit-pinned image
-- **WHEN** an operator selects a commit SHA tag
-- **THEN** both services run the image pair published by the workflow for that LemmyMultisite commit
 
 ### Requirement: Federation configuration is isolated per tenant
 The deployment SHALL preserve tenant-specific federation settings and SHALL NOT disable federation process-wide when one tenant has federation disabled.

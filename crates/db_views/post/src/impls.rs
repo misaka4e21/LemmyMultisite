@@ -559,11 +559,13 @@ impl PostQuery<'_> {
     let my_person_id = self.local_user.person_id();
 
     let mut query = PostView::joins(my_person_id, site.instance_id)
-      .filter(exists(
-        post_site::table
-          .filter(post_site::post_id.eq(post::id))
-          .filter(post_site::local_site_id.eq(local_site.id)),
-      ))
+      .inner_join(
+        post_site::table.on(
+          post_site::post_id
+            .eq(post::id)
+            .and(post_site::local_site_id.eq(local_site.id)),
+        ),
+      )
       .select(PostView::as_select())
       .limit(limit)
       .into_boxed();
@@ -615,12 +617,8 @@ impl PostQuery<'_> {
     }
     if !self.local_user.is_admin() {
       query = query
-        .filter(not(exists(
-          post_site::table
-            .filter(post_site::post_id.eq(post::id))
-            .filter(post_site::local_site_id.eq(local_site.id))
-            .filter(post_site::removed.or(post_site::ban_removed)),
-        )))
+        .filter(post_site::removed.eq(false))
+        .filter(post_site::ban_removed.eq(false))
         .filter(filter_private_or_followed())
         // only show removed posts to admin
         .filter(community::removed.eq(false))
@@ -744,12 +742,7 @@ impl PostQuery<'_> {
 
     // Featured local posts are site-scoped, so this order must be part of the base query.
     if sort != PostSortType::New && sort != PostSortType::Old && community_ids.is_none() {
-      let featured = post_site::table
-        .filter(post_site::post_id.eq(post::id))
-        .filter(post_site::local_site_id.eq(local_site.id))
-        .select(post_site::featured)
-        .single_value();
-      query = query.order_by(featured.desc());
+      query = query.order_by(post_site::featured.desc());
     }
     let mut pq = PostView::paginate(query, &self.page_cursor, sort_direction, pool).await?;
 
@@ -799,8 +792,10 @@ impl PostQuery<'_> {
       .load::<PostView>(conn)
       .await
       .with_lemmy_type(LemmyErrorType::NotFound)?;
+    let post_ids: Vec<PostId> = res.iter().map(|view| view.post.id).collect();
     let site_state: Vec<(PostId, bool, bool, bool)> = post_site::table
       .filter(post_site::local_site_id.eq(local_site.id))
+      .filter(post_site::post_id.eq_any(&post_ids))
       .select((
         post_site::post_id,
         post_site::removed.or(post_site::ban_removed),
@@ -810,7 +805,6 @@ impl PostQuery<'_> {
       .load(conn)
       .await
       .with_lemmy_type(LemmyErrorType::NotFound)?;
-    let post_ids: Vec<PostId> = res.iter().map(|view| view.post.id).collect();
     let pictrs_aliases: Vec<(PostId, Option<String>)> = post_thumbnail_source::table
       .filter(post_thumbnail_source::post_id.eq_any(post_ids))
       .select((

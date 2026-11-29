@@ -142,6 +142,44 @@ async fn local_removal_stays_local() -> LemmyResult<()> {
 
   set_post_site_locked(pool, data.local_site.id, post.id, true).await?;
   set_post_site_featured(pool, data.local_site.id, post.id, true).await?;
+  let undelivered_post = Post::create(
+    pool,
+    &PostInsertForm {
+      local: Some(false),
+      origin_local_site_id: None,
+      ap_id: Some(Url::parse("https://remote.example/post/2")?.into()),
+      ..PostInsertForm::new("undelivered post".into(), data.person.id, community.id)
+    },
+  )
+  .await?;
+  for (listing_site, local_site) in [
+    (&data.site, &data.local_site),
+    (&second_site, &second_local_site),
+  ] {
+    let listing = PostQuery {
+      listing_type: Some(ListingType::Local),
+      sort: Some(PostSortType::Active),
+      limit: Some(20),
+      ..Default::default()
+    }
+    .list(pool, listing_site, local_site)
+    .await?;
+    assert!(listing.iter().any(|view| view.post.id == post.id));
+    assert!(
+      !listing
+        .iter()
+        .any(|view| view.post.id == undelivered_post.id)
+    );
+    let listed_post = listing
+      .iter()
+      .find(|view| view.post.id == post.id)
+      .expect("delivered post is listed");
+    assert_eq!(
+      listed_post.post.featured_local,
+      local_site.id == data.local_site.id
+    );
+  }
+
   let first_site_view = PostView::read(pool, post.id, None, data.site.instance_id, false).await?;
   assert!(first_site_view.post.locked);
   assert!(first_site_view.post.featured_local);
@@ -1531,6 +1569,60 @@ async fn pagination_includes_each_post_once(data: &mut Data) -> LemmyResult<()> 
   }
 
   Community::delete(pool, inserted_community.id).await?;
+  Ok(())
+}
+
+#[test_context(Data)]
+#[tokio::test]
+#[serial]
+async fn active_rank_cursor_pagination_keeps_equal_ranks(data: &mut Data) -> LemmyResult<()> {
+  let pool = &data.pool();
+  let pool = &mut pool.into();
+  let community = Community::create(
+    pool,
+    &CommunityInsertForm::new(data.instance.id, "active_cursor".into(), "pubkey".into()),
+  )
+  .await?;
+  let published_at = Utc::now() - Duration::from_secs(60);
+  let mut expected_ids = HashSet::new();
+  for _ in 0..45 {
+    let post = Post::create(
+      pool,
+      &PostInsertForm {
+        published_at: Some(published_at),
+        ..PostInsertForm::new(
+          "equal active rank".into(),
+          data.tegan.person.id,
+          community.id,
+        )
+      },
+    )
+    .await?;
+    expected_ids.insert(post.id);
+  }
+
+  let mut actual_ids = vec![];
+  let mut page_cursor = None;
+  loop {
+    let page = PostQuery {
+      community_id: Some(community.id),
+      sort: Some(PostSortType::Active),
+      limit: Some(7),
+      page_cursor,
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    actual_ids.extend(page.iter().map(|view| view.post.id));
+    page_cursor = page.next_page;
+    if page_cursor.is_none() {
+      break;
+    }
+  }
+
+  assert_eq!(expected_ids, actual_ids.iter().copied().collect());
+  assert_eq!(actual_ids.len(), expected_ids.len());
+  Community::delete(pool, community.id).await?;
   Ok(())
 }
 

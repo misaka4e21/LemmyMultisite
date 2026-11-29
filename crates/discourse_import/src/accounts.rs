@@ -519,8 +519,8 @@ struct SourceDiscussionRelation {
   id: i32,
   #[diesel(sql_type = Integer)]
   topic_id: i32,
-  #[diesel(sql_type = Integer)]
-  user_id: i32,
+  #[diesel(sql_type = Nullable<Integer>)]
+  user_id: Option<i32>,
   #[diesel(sql_type = Nullable<Integer>)]
   category_id: Option<i32>,
   #[diesel(sql_type = Integer)]
@@ -1873,7 +1873,8 @@ pub async fn import_private_messages(
       } else {
         let participants = diesel::sql_query(
           "SELECT user_id FROM topic_allowed_users WHERE topic_id = $1 \
-           UNION SELECT user_id FROM topic_users WHERE topic_id = $1 \
+           UNION SELECT gu.user_id FROM topic_allowed_groups tag \
+             JOIN group_users gu ON gu.group_id = tag.group_id WHERE tag.topic_id = $1 \
            UNION SELECT user_id FROM posts WHERE topic_id = $1 AND user_id IS NOT NULL \
            ORDER BY user_id",
         )
@@ -1887,21 +1888,7 @@ pub async fn import_private_messages(
         participant_cache.insert(source_post.topic_id, participants.clone());
         participants
       };
-      let mut recipients = participants
-        .iter()
-        .copied()
-        .filter(|user_id| Some(*user_id) != source_post.user_id)
-        .collect::<Vec<_>>();
-      if recipients.is_empty() {
-        // When the author is unknown, all recorded participants remain valid
-        // recipients. For sender-only or empty rosters, preserve the message as
-        // a self-message; an empty roster is confined to the site system user.
-        recipients = if source_post.user_id.is_none() && !participants.is_empty() {
-          participants.clone()
-        } else {
-          vec![source_post.user_id.unwrap_or(-1)]
-        };
-      }
+      let recipients = private_message_recipient_source_ids(source_post.user_id, &participants);
       if participants.len() > 2
         && !report
           .pairwise_group_topic_ids
@@ -3953,7 +3940,7 @@ async fn validate_discussion_relationships(
     .bind::<Integer, _>(site_id.0)
     .bind::<Array<Integer>, _>(source_post_ids)
     .bind::<Array<Integer>, _>(topic_ids)
-    .bind::<Array<Integer>, _>(user_ids)
+    .bind::<Array<Nullable<Integer>>, _>(user_ids)
     .bind::<Array<Nullable<Integer>>, _>(category_ids)
     .bind::<Array<Integer>, _>(post_numbers)
     .bind::<Array<Nullable<Integer>>, _>(parent_source_post_ids)
@@ -4139,13 +4126,19 @@ pub async fn validate_import(
     ),
     (
       "private_message_copies",
-      "SELECT COALESCE(SUM(participant_count), 0)::bigint AS count FROM ( \
-         SELECT p.id, GREATEST(COUNT(DISTINCT participants.user_id) - 1, 0) AS participant_count \
+      "SELECT COALESCE(SUM(copy_count), 0)::bigint AS count FROM ( \
+         SELECT p.id, GREATEST(COUNT(DISTINCT CASE \
+           WHEN (p.user_id IS NULL OR participants.user_id <> p.user_id) \
+             AND (participants.user_id <= 0 OR EXISTS (SELECT 1 FROM users u WHERE u.id = participants.user_id)) \
+           THEN CASE WHEN participants.user_id > 0 THEN participants.user_id ELSE 0 END \
+         END), 1) AS copy_count \
          FROM topics t JOIN posts p ON p.topic_id = t.id \
-         CROSS JOIN LATERAL ( \
+         LEFT JOIN LATERAL ( \
            SELECT user_id FROM topic_allowed_users WHERE topic_id = t.id \
+           UNION SELECT gu.user_id FROM topic_allowed_groups tag \
+             JOIN group_users gu ON gu.group_id = tag.group_id WHERE tag.topic_id = t.id \
            UNION SELECT user_id FROM posts WHERE topic_id = t.id \
-         ) participants \
+         ) participants ON TRUE \
          WHERE t.archetype = 'private_message' AND p.post_type = 1 \
          GROUP BY p.id \
        ) per_recipient",
@@ -4208,8 +4201,12 @@ pub async fn validate_import(
       copies: i64,
     }
     let result = diesel::sql_query(
-      "SELECT COUNT(*)::bigint AS messages, COALESCE(SUM(recipient_count), 0)::bigint AS copies \
-       FROM (SELECT m.id, COUNT(DISTINCT dmu.user_id) FILTER (WHERE dmu.user_id <> m.user_id) AS recipient_count \
+      "SELECT COUNT(*)::bigint AS messages, COALESCE(SUM(GREATEST(recipient_count, 1)), 0)::bigint AS copies \
+       FROM (SELECT m.id, COUNT(DISTINCT CASE \
+         WHEN (m.user_id IS NULL OR dmu.user_id <> m.user_id) \
+           AND (dmu.user_id <= 0 OR EXISTS (SELECT 1 FROM users u WHERE u.id = dmu.user_id)) \
+         THEN CASE WHEN dmu.user_id > 0 THEN dmu.user_id ELSE 0 END \
+       END) AS recipient_count \
          FROM chat_messages m \
          JOIN chat_channels cc ON cc.id = m.chat_channel_id AND cc.chatable_type = 'DirectMessage' \
          JOIN direct_message_channels dmc ON dmc.id = cc.chatable_id \
@@ -4584,7 +4581,7 @@ pub async fn validate_import(
       .map_err(convert_lemmy_error)?
   {
     blocking_reasons.push(format!(
-      "media phase is not complete: source has {} upload rows and the archive has {archived_upload_file_count} files",
+      "media phase is not complete: source has {} upload rows",
       source_counts["upload_records"]
     ));
   }
@@ -4942,6 +4939,25 @@ fn imported_pm_person_id(
   }
 }
 
+fn private_message_recipient_source_ids(author_id: Option<i32>, participants: &[i32]) -> Vec<i32> {
+  let recipients = participants
+    .iter()
+    .copied()
+    .filter(|user_id| Some(*user_id) != author_id)
+    .collect::<Vec<_>>();
+  if !recipients.is_empty() {
+    return recipients;
+  }
+
+  // An unknown author leaves every recorded participant as a valid recipient.
+  // Sender-only or empty rosters fall back to the sender, or the system user.
+  if author_id.is_none() && !participants.is_empty() {
+    participants.to_vec()
+  } else {
+    vec![author_id.unwrap_or(-1)]
+  }
+}
+
 async fn load_private_message_upload_ids(source: &mut AsyncPgConnection) -> Result<HashSet<i32>> {
   let ids = diesel::sql_query(
     "SELECT DISTINCT ur.upload_id::integer AS upload_id FROM upload_references ur \
@@ -5001,7 +5017,7 @@ async fn load_private_message_copies(
      AND entity_type = 'private_message' AND source_id ~ $2 ORDER BY target_id",
   )
   .bind::<BigInt, _>(run_id)
-  .bind::<Text, _>(format!("^[0-9]+:{source_post_id}:[0-9]+$"))
+  .bind::<Text, _>(format!("^[0-9]+:{source_post_id}:-?[0-9]+$"))
   .load::<TargetMessageMapping>(&mut get_conn(pool).await?)
   .await
   .context("failed to resolve imported private-message copies")
@@ -5018,7 +5034,7 @@ async fn load_chat_message_copies(
      AND entity_type = 'private_message' AND source_id ~ $2 ORDER BY target_id",
   )
   .bind::<BigInt, _>(run_id)
-  .bind::<Text, _>(format!("^0:{source_message_id}:{channel_id}:[0-9]+$"))
+  .bind::<Text, _>(format!("^0:{source_message_id}:{channel_id}:-?[0-9]+$"))
   .load::<TargetMessageMapping>(&mut get_conn(pool).await?)
   .await
   .context("failed to resolve imported Chat message copies")

@@ -2,12 +2,12 @@ mod series;
 
 use crate::{db_perf::series::ValuesFromSeries, impls::PostQuery};
 use diesel::{
-  ExpressionMethods, IntoSql, QueryDsl,
+  ExpressionMethods, IntoSql,
   dsl::{self, sql},
-  sql_types,
+  sql_query,
+  sql_types::{self, Array, Integer},
 };
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
-use lemmy_db_schema::impls::presence::ensure_post_site;
 use lemmy_db_schema::source::{
   community::{Community, CommunityInsertForm},
   instance::Instance,
@@ -152,31 +152,44 @@ async fn db_perf() -> LemmyResult<()> {
   // Make sure the println above shows the correct amount
   assert_eq!(num_inserted_posts, num_posts);
 
-  // Manually trigger and wait for a statistics update to ensure consistent and high amount of
-  // accuracy in the statistics used for query planning
+  let community_ids_for_presence = community_ids.iter().map(|id| id.0).collect::<Vec<_>>();
+  let presence_rows = sql_query(
+    "INSERT INTO post_site (local_site_id, post_id) \
+     SELECT $1, p.id FROM post p WHERE p.community_id = ANY($2) \
+     ON CONFLICT DO NOTHING",
+  )
+  .bind::<Integer, _>(perf_local_site.id.0)
+  .bind::<Array<Integer>, _>(&community_ids_for_presence)
+  .execute(&mut conn)
+  .await?;
+  assert_eq!(presence_rows, num_posts);
+  println!(
+    "benchmark dataset: posts={} post_site_rows={} communities={} people={}",
+    num_inserted_posts,
+    presence_rows,
+    community_ids.len(),
+    person_ids.len(),
+  );
+  // Analyze after both canonical posts and their site-presence rows exist.
   println!("🧮 updating database statistics");
   conn.batch_execute("ANALYZE;").await?;
+  drop(conn);
 
-  // Enable auto_explain
-  conn
-    .batch_execute(
-      "SET auto_explain.log_min_duration = 0; SET auto_explain.log_nested_statements = off;",
-    )
-    .await?;
-
-  let post_ids = post::table
-    .filter(post::community_id.eq_any(&community_ids))
-    .select(post::id)
-    .load::<PostId>(&mut conn)
-    .await?;
-  for post_id in &post_ids {
-    ensure_post_site(&mut (&mut conn).into(), perf_local_site.id, *post_id).await?;
-  }
-
-  // Pool acquisition is reported above; time each listing query on the acquired connection.
+  // Measure each listing request from the same pool used by the application.
   let mut active_cursor = None;
   let mut previous_last_id: Option<PostId> = None;
   for page_num in 1..=args.read_local_active_pages {
+    let pool_started = Instant::now();
+    let mut query_conn = get_conn(&mut pool).await?;
+    let pool_wait = pool_started.elapsed();
+    query_conn
+      .batch_execute(
+        "SET auto_explain.log_min_duration = 0; \
+         SET auto_explain.log_analyze = on; \
+         SET auto_explain.log_buffers = on; \
+         SET auto_explain.log_nested_statements = off;",
+      )
+      .await?;
     let query_started = Instant::now();
     let response = PostQuery {
       listing_type: Some(ListingType::Local),
@@ -186,7 +199,7 @@ async fn db_perf() -> LemmyResult<()> {
       page_cursor: active_cursor,
       ..Default::default()
     }
-    .list(&mut (&mut conn).into(), &perf_site, &perf_local_site)
+    .list(&mut (&mut query_conn).into(), &perf_site, &perf_local_site)
     .await?;
     let query_time = query_started.elapsed();
     let ids = response
@@ -201,10 +214,35 @@ async fn db_perf() -> LemmyResult<()> {
       );
     }
     println!(
-      "local-active page {page_num}: query={:.3}ms rows={} post_ids={ids:?}",
+      "local-active page {page_num}: pool_wait={:.3}ms query={:.3}ms rows={} post_ids={ids:?}",
+      pool_wait.as_secs_f64() * 1000.0,
       query_time.as_secs_f64() * 1000.0,
       ids.len(),
     );
+    if page_num == 1 {
+      let repeat_started = Instant::now();
+      let repeat = PostQuery {
+        listing_type: Some(ListingType::Local),
+        sort: Some(PostSortType::Active),
+        time_range_seconds: None,
+        limit: Some(20),
+        page_cursor: None,
+        ..Default::default()
+      }
+      .list(&mut (&mut query_conn).into(), &perf_site, &perf_local_site)
+      .await?;
+      let repeated_ids = repeat
+        .items
+        .iter()
+        .map(|view| view.post.id)
+        .collect::<Vec<_>>();
+      assert_eq!(ids, repeated_ids, "repeated first-page IDs must be stable");
+      println!(
+        "local-active repeat: query={:.3}ms rows={} ordered_ids_match=true post_ids={repeated_ids:?}",
+        repeat_started.elapsed().as_secs_f64() * 1000.0,
+        repeated_ids.len(),
+      );
+    }
     previous_last_id = ids.last().copied();
     active_cursor = response.next_page;
     if active_cursor.is_none() {
@@ -212,6 +250,7 @@ async fn db_perf() -> LemmyResult<()> {
     }
   }
 
+  let mut conn = get_conn(&mut pool).await?;
   let mut page_cursor = None;
   for page_num in 1..=args.read_post_pages {
     println!(

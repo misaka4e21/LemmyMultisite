@@ -1,5 +1,5 @@
 -- enable english for all users on instances with all languages enabled.
--- Fix for https://github.com/LemmyNet/lemmy/pull/5485
+-- Fix for https://github.com/misaka4e21/LemmyMultisite/pull/5485
 DO $$
 BEGIN
     IF (

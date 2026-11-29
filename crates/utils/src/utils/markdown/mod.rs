@@ -299,7 +299,7 @@ mod tests {
     let cleaned = clean_urls_in_text(link);
 
     // Make sure clearUrls doesn't add any extra characters
-    // See https://github.com/LemmyNet/lemmy/issues/6613 for context.
+    // See https://github.com/misaka4e21/LemmyMultisite/issues/6613 for context.
     assert_eq!(link, cleaned.clone());
 
     Ok(())

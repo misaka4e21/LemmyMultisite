@@ -1,22 +1,17 @@
-version: "3.7"
+name: lemmy-federation
 
 x-ui-default: &ui-default
   init: true
-  image: dessalines/lemmy-ui:0.19.14
-  # assuming lemmy-ui is cloned besides lemmy directory
-  # build:
-  #   context: ../../../lemmy-ui
-  #   dockerfile: dev.dockerfile
-  environment:
-    - LEMMY_UI_HTTPS=false
+  image: ghcr.io/misaka4e21/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
+  pull_policy: always
 
 x-lemmy-default: &lemmy-default
-  build:
-    context: ../..
-    dockerfile: docker/Dockerfile
+  image: ghcr.io/misaka4e21/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
+  pull_policy: always
   environment:
-    - RUST_BACKTRACE=1
-    - RUST_LOG="warn,lemmy_server=debug,lemmy_api=debug,lemmy_api_common=debug,lemmy_api_crud=debug,lemmy_apub=debug,lemmy_db_schema=debug,lemmy_db_views=debug,lemmy_routes=debug,lemmy_utils=debug,lemmy_websocket=debug"
+    RUST_BACKTRACE: "1"
+    RUST_LOG: warn,lemmy_server=debug,lemmy_api=debug,lemmy_api_common=debug,lemmy_api_crud=debug,lemmy_apub=debug,lemmy_db_schema=debug,lemmy_db_views=debug,lemmy_routes=debug,lemmy_utils=debug,lemmy_websocket=debug
+    LEMMY_CONFIG_LOCATION: /config/config.hjson
   restart: always
 
 x-postgres-default: &postgres-default
@@ -31,16 +26,15 @@ services:
   nginx:
     image: nginx:1-alpine
     ports:
-      - "8540:8540"
-      - "8550:8550"
-      - "8560:8560"
-      - "8570:8570"
-      - "8580:8580"
+      - "${FEDERATION_ALPHA_HTTP_PORT:-8540}:8540"
+      - "${FEDERATION_BETA_HTTP_PORT:-8550}:8550"
+      - "${FEDERATION_GAMMA_HTTP_PORT:-8560}:8560"
+      - "${FEDERATION_DELTA_HTTP_PORT:-8570}:8570"
+      - "${FEDERATION_EPSILON_HTTP_PORT:-8580}:8580"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:Z
     restart: always
     depends_on:
-      - pictrs
       - lemmy-alpha-ui
       - lemmy-beta-ui
       - lemmy-gamma-ui
@@ -50,27 +44,39 @@ services:
   pictrs:
     restart: always
     image: asonix/pictrs:0.5
-    user: 991:991
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /mnt/sled-repo /mnt/files /mnt/exports && chown -R 991:991 /mnt && exec /sbin/tini -- /usr/local/bin/pict-rs run -a 0.0.0.0:8080 --api-key my-pictrs-key filesystem -p /mnt/files sled -p /mnt/sled-repo"]
     volumes:
-      - ./volumes/pictrs_alpha:/mnt:Z
+      - ./volumes/pictrs:/mnt:Z
     environment:
       - PICTRS__SERVER__API_KEY=my-pictrs-key
+      - PICTRS__SERVER__TEMPORARY_DIRECTORY=/mnt
 
   lemmy-alpha-ui:
     <<: *ui-default
     environment:
-      - LEMMY_UI_LEMMY_INTERNAL_HOST=lemmy-alpha:8541
-      - LEMMY_UI_LEMMY_EXTERNAL_HOST=localhost:8541
+      LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
+      LEMMY_UI_LEMMY_EXTERNAL_HOST: localhost:${FEDERATION_ALPHA_HTTP_PORT:-8540}
     depends_on:
       - lemmy-alpha
+    networks:
+      - default
+      - alpha-ui
   lemmy-alpha:
     <<: *lemmy-default
     volumes:
       - ./lemmy_alpha.hjson:/config/config.hjson:Z
     depends_on:
       - postgres_alpha
+      - pictrs
+    networks:
+      default: {}
+      alpha-ui:
+        aliases:
+          - lemmy
     ports:
-      - "8541:8541"
+      - "8541:8536"
   postgres_alpha:
     <<: *postgres-default
     volumes:
@@ -79,18 +85,27 @@ services:
   lemmy-beta-ui:
     <<: *ui-default
     environment:
-      - LEMMY_UI_LEMMY_INTERNAL_HOST=lemmy-beta:8551
-      - LEMMY_UI_LEMMY_EXTERNAL_HOST=localhost:8551
+      LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
+      LEMMY_UI_LEMMY_EXTERNAL_HOST: localhost:${FEDERATION_BETA_HTTP_PORT:-8550}
     depends_on:
       - lemmy-beta
+    networks:
+      - default
+      - beta-ui
   lemmy-beta:
     <<: *lemmy-default
     volumes:
       - ./lemmy_beta.hjson:/config/config.hjson:Z
     depends_on:
       - postgres_beta
+      - pictrs
+    networks:
+      default: {}
+      beta-ui:
+        aliases:
+          - lemmy
     ports:
-      - "8551:8551"
+      - "8551:8536"
   postgres_beta:
     <<: *postgres-default
     volumes:
@@ -99,18 +114,27 @@ services:
   lemmy-gamma-ui:
     <<: *ui-default
     environment:
-      - LEMMY_UI_LEMMY_INTERNAL_HOST=lemmy-gamma:8561
-      - LEMMY_UI_LEMMY_EXTERNAL_HOST=localhost:8561
+      LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
+      LEMMY_UI_LEMMY_EXTERNAL_HOST: localhost:${FEDERATION_GAMMA_HTTP_PORT:-8560}
     depends_on:
       - lemmy-gamma
+    networks:
+      - default
+      - gamma-ui
   lemmy-gamma:
     <<: *lemmy-default
     volumes:
       - ./lemmy_gamma.hjson:/config/config.hjson:Z
     depends_on:
       - postgres_gamma
+      - pictrs
+    networks:
+      default: {}
+      gamma-ui:
+        aliases:
+          - lemmy
     ports:
-      - "8561:8561"
+      - "8561:8536"
   postgres_gamma:
     <<: *postgres-default
     volumes:
@@ -120,18 +144,27 @@ services:
   lemmy-delta-ui:
     <<: *ui-default
     environment:
-      - LEMMY_UI_LEMMY_INTERNAL_HOST=lemmy-delta:8571
-      - LEMMY_UI_LEMMY_EXTERNAL_HOST=localhost:8571
+      LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
+      LEMMY_UI_LEMMY_EXTERNAL_HOST: localhost:${FEDERATION_DELTA_HTTP_PORT:-8570}
     depends_on:
       - lemmy-delta
+    networks:
+      - default
+      - delta-ui
   lemmy-delta:
     <<: *lemmy-default
     volumes:
       - ./lemmy_delta.hjson:/config/config.hjson:Z
     depends_on:
       - postgres_delta
+      - pictrs
+    networks:
+      default: {}
+      delta-ui:
+        aliases:
+          - lemmy
     ports:
-      - "8571:8571"
+      - "8571:8536"
   postgres_delta:
     <<: *postgres-default
     volumes:
@@ -141,19 +174,36 @@ services:
   lemmy-epsilon-ui:
     <<: *ui-default
     environment:
-      - LEMMY_UI_LEMMY_INTERNAL_HOST=lemmy-epsilon:8581
-      - LEMMY_UI_LEMMY_EXTERNAL_HOST=localhost:8581
+      LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
+      LEMMY_UI_LEMMY_EXTERNAL_HOST: localhost:${FEDERATION_EPSILON_HTTP_PORT:-8580}
     depends_on:
       - lemmy-epsilon
+    networks:
+      - default
+      - epsilon-ui
   lemmy-epsilon:
     <<: *lemmy-default
     volumes:
       - ./lemmy_epsilon.hjson:/config/config.hjson:Z
     depends_on:
       - postgres_epsilon
+      - pictrs
+    networks:
+      default: {}
+      epsilon-ui:
+        aliases:
+          - lemmy
     ports:
-      - "8581:8581"
+      - "8581:8536"
   postgres_epsilon:
     <<: *postgres-default
     volumes:
       - ./volumes/postgres_epsilon:/var/lib/postgresql:Z
+
+networks:
+  default: {}
+  alpha-ui: {}
+  beta-ui: {}
+  gamma-ui: {}
+  delta-ui: {}
+  epsilon-ui: {}

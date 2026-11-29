@@ -317,7 +317,7 @@ pub fn context_url(id: &Url) -> String {
 /// doesn't have a community ban.
 ///
 /// Do not call together with `verify_person_in_community()`.
-/// Moderators with site ban are allowed, see https://github.com/LemmyNet/lemmy/issues/4409
+/// Moderators with site ban are allowed, see https://github.com/misaka4e21/LemmyMultisite/issues/4409
 ///
 /// * `mod_id` - Activitypub ID of the mod or admin who performed the action
 /// * `object_id` - Activitypub ID of the actor or object that is being moderated

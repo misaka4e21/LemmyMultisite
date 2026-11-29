@@ -1,4 +1,4 @@
--- Following this issue : https://github.com/LemmyNet/lemmy/issues/957
+-- Following this issue : https://github.com/misaka4e21/LemmyMultisite/issues/957
 -- Creating a unique changeme actor_id
 CREATE OR REPLACE FUNCTION generate_unique_changeme ()
     RETURNS text

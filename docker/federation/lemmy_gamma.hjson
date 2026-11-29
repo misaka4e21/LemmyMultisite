@@ -1,8 +1,8 @@
 {
-  port: 8561
+  port: 8536
   tls_enabled: false
   setup: {
-    hostname: lemmy-gamma:8561
+    hostname: lemmy-gamma
     admin_username: lemmy_gamma
     admin_password: lemmylemmy
     site_name: lemmy-gamma
@@ -10,7 +10,9 @@
   database: {
     connection: "postgres://lemmy:password@postgres_gamma:5432/lemmy"
   }
+  bind: "0.0.0.0"
   pictrs: {
+    url: "http://pictrs:8080/"
     api_key: "my-pictrs-key"
   }
 }

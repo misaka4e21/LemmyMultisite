@@ -1,8 +1,8 @@
 {
-  port: 8581
+  port: 8536
   tls_enabled: false
   setup: {
-    hostname: lemmy-epsilon:8581
+    hostname: lemmy-epsilon
     admin_username: lemmy_epsilon
     admin_password: lemmylemmy
     site_name: lemmy-epsilon
@@ -10,11 +10,13 @@
   database: {
     connection: "postgres://lemmy:password@postgres_epsilon:5432/lemmy"
   }
+  bind: "0.0.0.0"
   pictrs: {
+    url: "http://pictrs:8080/"
     api_key: "my-pictrs-key"
   }
   plugins: [{
-    file: "https://github.com/LemmyNet/lemmy-plugins/releases/download/0.1.1/go_replace_words.wasm"
-      hash: "37cdc01a3ff26eef578b668c6cc57fc06649deddb3a92cb6bae8e79b4e60fe12"
+    file: "https://github.com/misaka4e21/LemmyMultisite-plugins/releases/download/0.1.1/go_replace_words.wasm"
+    hash: "37cdc01a3ff26eef578b668c6cc57fc06649deddb3a92cb6bae8e79b4e60fe12"
   }]
 }

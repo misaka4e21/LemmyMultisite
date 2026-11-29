@@ -19,11 +19,11 @@ Here is an example using [reqwest](https://crates.io/crates/reqwest):
     print!("{:?}", &json);
 ```
 
-As you can see, each API endpoint needs a parameter type ( GetPosts), path (/post/list) and response type (GetPostsResponse). You can find the paths and handler methods from [this file](https://github.com/LemmyNet/lemmy/blob/main/src/api_routes_http.rs). The parameter type and response type are defined on each handler method.
+As you can see, each API endpoint needs a parameter type ( GetPosts), path (/post/list) and response type (GetPostsResponse). You can find the paths and handler methods from [this file](https://github.com/misaka4e21/LemmyMultisite/blob/main/src/api_routes_http.rs). The parameter type and response type are defined on each handler method.
 
-For a real example of a Lemmy API client, look at [lemmyBB](https://github.com/LemmyNet/lemmyBB/tree/main/src/api).
+For a real example of a Lemmy API client, look at [lemmyBB](https://github.com/misaka4e21/lemmyBB/tree/main/src/api).
 
-Lemmy also provides a websocket API. You can find the full websocket code in [this file](https://github.com/LemmyNet/lemmy/blob/main/src/api_routes_websocket.rs).
+Lemmy also provides a websocket API. You can find the full websocket code in [this file](https://github.com/misaka4e21/LemmyMultisite/blob/main/src/api_routes_websocket.rs).
 
 ## Generate TypeScript bindings
 

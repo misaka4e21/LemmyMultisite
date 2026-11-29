@@ -5,7 +5,7 @@ description = "A link aggregator for the fediverse"
 license = "AGPL-3.0"
 homepage = "https://join-lemmy.org/"
 documentation = "https://join-lemmy.org/docs/en/index.html"
-repository = "https://github.com/LemmyNet/lemmy"
+repository = "https://github.com/misaka4e21/LemmyMultisite"
 rust-version = "1.92"
 
 # See https://github.com/johnthagen/min-sized-rust for additional optimizations

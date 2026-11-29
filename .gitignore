@@ -7,6 +7,7 @@ docker/lemmy_mine.hjson
 docker/dev/env_deploy.sh
 docker/.env
 docker/volumes
+docker/federation/volumes
 docker/*.sql.xz
 
 # ide config

@@ -56,9 +56,9 @@ async fn node_info(
   let json = NodeInfo {
     version: Some("2.1".to_string()),
     software: Some(NodeInfoSoftware {
-      name: Some("lemmy".to_string()),
+      name: Some("lemmyms".to_string()),
       version: Some(VERSION.to_string()),
-      repository: Some("https://github.com/LemmyNet/lemmy".to_string()),
+      repository: Some("https://github.com/misaka4e21/LemmyMultisite".to_string()),
       homepage: Some("https://join-lemmy.org/".to_string()),
     }),
     protocols: Some(vec!["activitypub".to_string()]),

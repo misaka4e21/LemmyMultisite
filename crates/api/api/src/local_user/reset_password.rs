@@ -17,7 +17,7 @@ pub async fn reset_password(
 ) -> LemmyResult<Json<SuccessResponse>> {
   let email = data.email.to_lowercase();
   // For security, errors are not returned.
-  // https://github.com/LemmyNet/lemmy/issues/5277
+  // https://github.com/misaka4e21/LemmyMultisite/issues/5277
   let _ = try_reset_password(&email, &context, &tenant).await;
   Ok(Json(SuccessResponse::default()))
 }

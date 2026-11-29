@@ -64,6 +64,35 @@ discovery, and ActivityPub requests to Lemmy.
 Keep the frontend and API behind the same external HTTPS hostname so
 authentication cookies and browser origin checks work correctly.
 
+### Federation test stack
+
+The five-instance federation stack uses the published multisite backend and
+frontend images. Start it from any directory with:
+
+```bash
+./docker/federation/start-local-instances.bash
+```
+
+The instances are available through Nginx at `http://localhost:8540` through
+`http://localhost:8580`. Override `LEMMY_IMAGE_TAG` to select another published
+image tag, or set `FEDERATION_ALPHA_HTTP_PORT` through
+`FEDERATION_EPSILON_HTTP_PORT` to change host ports that are already in use.
+For browser access and federation callbacks, map `lemmy-alpha` through
+`lemmy-epsilon` to `127.0.0.1` in the host's hosts file; the proxy uses those
+Host names to select the matching isolated instance.
+Run `docker compose -f docker/federation/docker-compose.yml down` from the
+repository root to stop the stack.
+
+The single-process multisite variant is in
+`docker/federation/docker-compose.multisite.yml`. It bootstraps `lemmy-alpha`
+and serves all five hostnames through one backend and database. Start it with
+`docker compose -f docker/federation/docker-compose.multisite.yml up -d`, then
+run `./docker/federation/create-multisite-sites.sh` to create the remaining
+sites through the installation administration API. The script is safe to rerun.
+Set `MULTISITE_INSTALLATION_ADMIN_USERNAME` and
+`MULTISITE_INSTALLATION_ADMIN_PASSWORD` consistently for both Compose and the
+script to override the local test credentials.
+
 ## S3-compatible media storage
 
 The compose stack stores pict-rs blobs and generic documents in separate

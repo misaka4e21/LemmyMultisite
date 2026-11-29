@@ -389,7 +389,7 @@ pub async fn post_nsfw(
   let block_for_nsfw = check_nsfw_allowed(nsfw, local_site);
   if let Err(e) = block_for_nsfw {
     // TODO: Remove locally generated thumbnail if one exists, depends on
-    //       https://github.com/LemmyNet/lemmy/issues/5564 to be implemented to be able to
+    //       https://github.com/misaka4e21/LemmyMultisite/issues/5564 to be implemented to be able to
     //       safely do this.
     Post::delete_from_apub_id(&mut context.pool(), page.id.inner().clone()).await?;
     return Err(e);

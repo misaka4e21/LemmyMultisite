@@ -23,7 +23,7 @@ Lemmy installation
 
 这在 hard fork 条件下，比我上一条给出的“尽量顺着现有 Lemmy 架构补 tenant_id”更值得做。
 
-Lemmy 官方当前仍然是“一台 Lemmy server 有自己的站点级管理员和 moderation policy”的单实例语义，配置中 hostname 也是实例级配置。[GitHub](https://github.com/lemmynet/lemmy?utm_source=chatgpt.com)
+Lemmy 官方当前仍然是“一台 Lemmy server 有自己的站点级管理员和 moderation policy”的单实例语义，配置中 hostname 也是实例级配置。[GitHub](https://github.com/misaka4e21/LemmyMultisite?utm_source=chatgpt.com)
 
 ## 我建议的核心数据模型
 
@@ -75,7 +75,7 @@ LocalSite
        public/private key
 ```
 
-这其实非常契合 Lemmy 已有的数据结构，因为 `local_site` 本来就通过 `site_id` 指向 `site`；历史 API 返回里也明确是两层对象。[GitHub](https://github.com/LemmyNet/lemmy/issues/2748?utm_source=chatgpt.com)
+这其实非常契合 Lemmy 已有的数据结构，因为 `local_site` 本来就通过 `site_id` 指向 `site`；历史 API 返回里也明确是两层对象。[GitHub](https://github.com/misaka4e21/LemmyMultisite/issues/2748?utm_source=chatgpt.com)
 
 然后真正需要加 tenant 归属的是几个“本地身份根对象”。
 
@@ -240,7 +240,7 @@ Atomic<LocalSiteId>
 hostname: "example.com"
 ```
 
-构建。官方 ansible 示例也仍然如此。[GitHub](https://github.com/LemmyNet/lemmy-ansible/blob/main/examples/config.hjson?utm_source=chatgpt.com)
+构建。官方 ansible 示例也仍然如此。[GitHub](https://github.com/misaka4e21/LemmyMultisite-ansible/blob/main/examples/config.hjson?utm_source=chatgpt.com)
 
 hard fork 后我会把配置分成：
 
@@ -499,7 +499,7 @@ local_user_email_key
 local_user_person_id_key
 ```
 
-等约束。[GitHub](https://github.com/LemmyNet/lemmy/issues/3006?utm_source=chatgpt.com)
+等约束。[GitHub](https://github.com/misaka4e21/LemmyMultisite/issues/3006?utm_source=chatgpt.com)
 
 你要重新审查所有：
 
@@ -851,7 +851,7 @@ EXISTS local_site WHERE site.instance_id = instance.id
 
 # 管理员模型要重新定义
 
-当前 Lemmy 的描述本身就是 site-wide admins。[GitHub](https://github.com/lemmynet/lemmy?utm_source=chatgpt.com)
+当前 Lemmy 的描述本身就是 site-wide admins。[GitHub](https://github.com/misaka4e21/LemmyMultisite?utm_source=chatgpt.com)
 
 multi-site 后：
 
@@ -1006,7 +1006,7 @@ a.example → noreply@a.example
 b.example → noreply@b.example
 ```
 
-官方配置现在把 SMTP sender 和单一 domain 放在同一个实例配置里，所以 hard fork 后把 sender metadata 下沉到 LocalSite 是自然的。[GitHub](https://github.com/LemmyNet/lemmy-ansible/blob/main/examples/config.hjson?utm_source=chatgpt.com)
+官方配置现在把 SMTP sender 和单一 domain 放在同一个实例配置里，所以 hard fork 后把 sender metadata 下沉到 LocalSite 是自然的。[GitHub](https://github.com/misaka4e21/LemmyMultisite-ansible/blob/main/examples/config.hjson?utm_source=chatgpt.com)
 
 Pictrs 我认为完全可以全局共享。
 

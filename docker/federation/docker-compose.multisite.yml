@@ -1,0 +1,72 @@
+name: lemmy-federation-multisite
+
+services:
+  proxy:
+    image: nginx:1-alpine
+    ports:
+      - "${MULTISITE_ALPHA_PORT:-8640}:80"
+    volumes:
+      - ./nginx.multisite.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - frontend
+      - lemmy
+    networks:
+      default:
+        aliases:
+          - lemmy-alpha
+          - lemmy-beta
+          - lemmy-gamma
+          - lemmy-delta
+          - lemmy-epsilon
+
+  frontend:
+    image: ghcr.io/misaka4e21/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
+    init: true
+    environment:
+      LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
+      LEMMY_UI_LEMMY_EXTERNAL_HOST: lemmy-alpha:8640
+    depends_on:
+      - lemmy
+
+  lemmy:
+    image: ghcr.io/misaka4e21/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
+    pull_policy: always
+    environment:
+      LEMMY_CONFIG_LOCATION: /config/config.hjson
+      LEMMY_INSTALLATION_ADMIN_USERNAME: ${MULTISITE_INSTALLATION_ADMIN_USERNAME:-lemmy_install}
+      LEMMY_INSTALLATION_ADMIN_PASSWORD: ${MULTISITE_INSTALLATION_ADMIN_PASSWORD:-lemmy-install-password}
+      RUST_LOG: warn,lemmy_server=debug,lemmy_routes=debug,lemmy_apub=debug
+    volumes:
+      - ./lemmy_multisite.hjson:/config/config.hjson:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pictrs:
+        condition: service_started
+    networks:
+      default: {}
+
+  pictrs:
+    image: asonix/pictrs:0.5
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /mnt/sled-repo /mnt/files /mnt/exports && chown -R 991:991 /mnt && exec /sbin/tini -- /usr/local/bin/pict-rs run -a 0.0.0.0:8080 --api-key my-pictrs-key filesystem -p /mnt/files sled -p /mnt/sled-repo"]
+    volumes:
+      - ./volumes/multisite-pictrs:/mnt
+    environment:
+      PICTRS__SERVER__API_KEY: my-pictrs-key
+      PICTRS__SERVER__TEMPORARY_DIRECTORY: /mnt
+
+  postgres:
+    image: pgautoupgrade/pgautoupgrade:18-alpine
+    environment:
+      POSTGRES_USER: lemmy
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: lemmy
+    volumes:
+      - ./volumes/multisite-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lemmy -d lemmy"]
+      interval: 5s
+      timeout: 5s
+      retries: 20

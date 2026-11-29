@@ -147,7 +147,7 @@ pub async fn save_user_settings(
   };
 
   // Ignore errors, because 'no fields updated' will return an error.
-  // https://github.com/LemmyNet/lemmy/issues/4076
+  // https://github.com/misaka4e21/LemmyMultisite/issues/4076
   let person_update = Person::update(&mut context.pool(), person_id, &person_form).await;
   if data.username.is_some() {
     person_update?;

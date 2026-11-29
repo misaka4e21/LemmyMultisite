@@ -8,7 +8,7 @@ body:
       value: |
         Found a bug? Please fill out the sections below. 👍
         Thanks for taking the time to fill out this bug report!
-        For front end issues, use [lemmy](https://github.com/LemmyNet/lemmy-ui)
+        For front end issues, use [lemmy](https://github.com/misaka4e21/lemmyms-ui)
   - type: checkboxes
     attributes:
       label: Requirements
@@ -22,7 +22,7 @@ body:
           required: true
         - label: Do you agree to follow the rules in our [Code of Conduct](https://join-lemmy.org/docs/code_of_conduct.html)?
           required: true
-        - label: Is this a backend issue? Use the [lemmy-ui](https://github.com/LemmyNet/lemmy-ui) repo for UI / frontend issues.
+        - label: Is this a backend issue? Use the [lemmy-ui](https://github.com/misaka4e21/lemmyms-ui) repo for UI / frontend issues.
           required: true
   - type: textarea
     id: summary

@@ -138,7 +138,7 @@ pub fn build_db_pool() -> LemmyResult<ActualDbPool> {
   config.custom_setup = Box::new(establish_connection);
   let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new_with_config(&db_url, config);
 
-  // Don't allow pool sizes below 2. See https://github.com/LemmyNet/lemmy/issues/5112
+  // Don't allow pool sizes below 2. See https://github.com/misaka4e21/LemmyMultisite/issues/5112
   let pool_size = std::cmp::max(SETTINGS.database.pool_size, 2);
 
   let pool = Pool::builder(manager)

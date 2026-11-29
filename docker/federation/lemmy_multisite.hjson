@@ -1,0 +1,18 @@
+{
+  setup: {
+    hostname: lemmy-alpha
+    admin_username: lemmy_admin
+    admin_password: lemmylemmy
+    site_name: lemmy-alpha
+  }
+  database: {
+    connection: "postgres://lemmy:password@postgres:5432/lemmy"
+  }
+  bind: "0.0.0.0"
+  port: 8536
+  tls_enabled: false
+  pictrs: {
+    url: "http://pictrs:8080/"
+    api_key: "my-pictrs-key"
+  }
+}

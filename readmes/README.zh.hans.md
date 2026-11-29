@@ -1,12 +1,12 @@
 <div align="center">
 
-![GitHub tag (latest SemVer)](https://img.shields.io/github/tag/LemmyNet/lemmy.svg)
-[![Build Status](https://cloud.drone.io/api/badges/LemmyNet/lemmy/status.svg)](https://cloud.drone.io/LemmyNet/lemmy/)
-[![GitHub issues](https://img.shields.io/github/issues-raw/LemmyNet/lemmy.svg)](https://github.com/LemmyNet/lemmy/issues)
+![GitHub tag (latest SemVer)](https://img.shields.io/github/tag/misaka4e21/LemmyMultisite.svg)
+[![Build Status](https://cloud.drone.io/api/badges/misaka4e21/LemmyMultisite/status.svg)](https://cloud.drone.io/misaka4e21/LemmyMultisite/)
+[![GitHub issues](https://img.shields.io/github/issues-raw/misaka4e21/LemmyMultisite.svg)](https://github.com/misaka4e21/LemmyMultisite/issues)
 [![Docker Pulls](https://img.shields.io/docker/pulls/dessalines/lemmy.svg)](https://cloud.docker.com/repository/docker/dessalines/lemmy/)
 [![Translation status](http://weblate.yerbamate.ml/widgets/lemmy/-/lemmy/svg-badge.svg)](http://weblate.yerbamate.ml/engage/lemmy/)
-[![License](https://img.shields.io/github/license/LemmyNet/lemmy.svg)](LICENSE)
-![GitHub stars](https://img.shields.io/github/stars/LemmyNet/lemmy?style=social)
+[![License](https://img.shields.io/github/license/misaka4e21/LemmyMultisite.svg)](LICENSE)
+![GitHub stars](https://img.shields.io/github/stars/misaka4e21/LemmyMultisite?style=social)
 [![Delightful Humane Tech](https://codeberg.org/teaserbot-labs/delightful-humane-design/raw/branch/main/humane-tech-badge.svg)](https://codeberg.org/teaserbot-labs/delightful-humane-design)
 
 </div>
@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://join-lemmy.org/" rel="noopener">
- <img width=200px height=200px src="https://raw.githubusercontent.com/LemmyNet/lemmy-ui/main/src/assets/icons/favicon.svg"></a>
+ <img width=200px height=200px src="https://raw.githubusercontent.com/misaka4e21/lemmyms-ui/main/src/assets/icons/favicon.svg"></a>
 
  <h3 align="center"><a href="https://join-lemmy.org">Lemmy</a></h3>
   <p align="center">
@@ -35,11 +35,11 @@
     ·
     <a href="https://matrix.to/#/#lemmy-space:matrix.org">Matrix 群组</a>
     ·
-    <a href="https://github.com/LemmyNet/lemmy/issues">报告缺陷</a>
+    <a href="https://github.com/misaka4e21/LemmyMultisite/issues">报告缺陷</a>
     ·
-    <a href="https://github.com/LemmyNet/lemmy/issues">请求新特性</a>
+    <a href="https://github.com/misaka4e21/LemmyMultisite/issues">请求新特性</a>
     ·
-    <a href="https://github.com/LemmyNet/lemmy/blob/main/RELEASES.md">发行版</a>
+    <a href="https://github.com/misaka4e21/LemmyMultisite/blob/main/RELEASES.md">发行版</a>
     ·
     <a href="https://join-lemmy.org/docs/en/code_of_conduct.html">行为准则</a>
   </p>
@@ -49,9 +49,9 @@
 
 | 桌面应用                                                                                                        | 移动应用                                                                                                    |
 | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| ![desktop](https://raw.githubusercontent.com/LemmyNet/joinlemmy-site/main/src/assets/images/main_screen_2.webp) | ![mobile](https://raw.githubusercontent.com/LemmyNet/joinlemmy-site/main/src/assets/images/mobile_pic.webp) |
+| ![desktop](https://raw.githubusercontent.com/misaka4e21/joinlemmy-site/main/src/assets/images/main_screen_2.webp) | ![mobile](https://raw.githubusercontent.com/misaka4e21/joinlemmy-site/main/src/assets/images/mobile_pic.webp) |
 
-[Lemmy](https://github.com/LemmyNet/lemmy) 与 [Reddit](https://reddit.com)、[Lobste.rs](https://lobste.rs) 或 [Hacker News](https://news.ycombinator.com/) 等网站类似：你可以订阅你感兴趣的论坛，发布链接和讨论，然后进行投票或评论。但在幕后，Lemmy 和他们不同——任何人都可以很容易地运行一个服务器，所有服务器都是联邦式的（想想电子邮件），并连接到 [联邦宇宙](https://zh.wikipedia.org/wiki/%E8%81%94%E9%82%A6%E5%AE%87%E5%AE%99)。
+[Lemmy](https://github.com/misaka4e21/LemmyMultisite) 与 [Reddit](https://reddit.com)、[Lobste.rs](https://lobste.rs) 或 [Hacker News](https://news.ycombinator.com/) 等网站类似：你可以订阅你感兴趣的论坛，发布链接和讨论，然后进行投票或评论。但在幕后，Lemmy 和他们不同——任何人都可以很容易地运行一个服务器，所有服务器都是联邦式的（想想电子邮件），并连接到 [联邦宇宙](https://zh.wikipedia.org/wiki/%E8%81%94%E9%82%A6%E5%AE%87%E5%AE%99)。
 
 对于一个链接聚合器来说，这意味着在一个服务器上注册的用户可以订阅任何其他服务器上的论坛，并可以与其他地方注册的用户进行讨论。
 
@@ -119,14 +119,14 @@
 
 ### 应用
 
-- [lemmy-ui - Lemmy 的官方网页应用](https://github.com/LemmyNet/lemmy-ui)
+- [lemmy-ui - Lemmy 的官方网页应用](https://github.com/misaka4e21/lemmyms-ui)
 - [Lemmur - 一个 Lemmy 的移动客户端（支持安卓、Linux、Windows）](https://github.com/LemmurOrg/lemmur)
 - [Jerboa - 一个由 Lemmy 的开发者打造的原生 Android 应用](https://github.com/dessalines/jerboa)
 - [Remmel - 一个原生 iOS 应用](https://github.com/uuttff8/Lemmy-iOS)
 
 ### 库
 
-- [lemmy-js-client](https://github.com/LemmyNet/lemmy-js-client)
+- [lemmy-js-client](https://github.com/misaka4e21/LemmyMultisite-js-client)
 - [Kotlin API (尚在开发)](https://github.com/eiknat/lemmy-client)
 - [Dart API client](https://github.com/LemmurOrg/lemmy_api_client)
 
@@ -135,7 +135,7 @@
 Lemmy 是免费的开源软件，无广告，无营利，无风险投资。您的捐款直接支持我们全职开发这一项目。
 
 - [在 Liberapay 上支持](https://liberapay.com/Lemmy)。
-- [在 Ko-fi 上支持](https://ko-fi.com/lemmynet).
+- [在 Ko-fi 上支持](https://ko-fi.com/misaka4e21).
 - [在 Patreon 上支持](https://www.patreon.com/dessalines)。
 - [在 OpenCollective 上支持](https://opencollective.com/lemmy)。
 - [赞助者列表](https://join-lemmy.org/sponsors)。
@@ -155,7 +155,7 @@ Lemmy 是免费的开源软件，无广告，无营利，无风险投资。您�
 
 ### 翻译
 
-如果你想帮助翻译，请至 [Weblate](https://weblate.yerbamate.ml/projects/lemmy/)；也可以 [翻译文档](https://github.com/LemmyNet/lemmy-docs#adding-a-new-language)。
+如果你想帮助翻译，请至 [Weblate](https://weblate.yerbamate.ml/projects/lemmy/)；也可以 [翻译文档](https://github.com/misaka4e21/LemmyMultisite-docs#adding-a-new-language)。
 
 ## 联系
 
@@ -164,9 +164,9 @@ Lemmy 是免费的开源软件，无广告，无营利，无风险投资。您�
 
 ## 代码镜像
 
-- [GitHub](https://github.com/LemmyNet/lemmy)
-- [Gitea](https://yerbamate.ml/LemmyNet/lemmy)
-- [Codeberg](https://codeberg.org/LemmyNet/lemmy)
+- [GitHub](https://github.com/misaka4e21/LemmyMultisite)
+- [Gitea](https://yerbamate.ml/misaka4e21/LemmyMultisite)
+- [Codeberg](https://codeberg.org/misaka4e21/LemmyMultisite)
 
 ## 致谢
 

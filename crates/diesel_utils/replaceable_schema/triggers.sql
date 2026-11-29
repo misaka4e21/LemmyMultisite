@@ -605,7 +605,7 @@ CREATE TRIGGER person_content_combined_comment
 -- This one is a little different, because it triggers using x_actions.saved,
 -- Rather than any row insert
 -- TODO a hack because local is not currently on the post_view table
--- https://github.com/LemmyNet/lemmy/pull/5616#discussion_r2064219628
+-- https://github.com/misaka4e21/LemmyMultisite/pull/5616#discussion_r2064219628
 -- person_saved_combined_post_delete
 CREATE FUNCTION r.person_saved_combined_post_delete ()
     RETURNS TRIGGER
@@ -758,7 +758,7 @@ CREATE TRIGGER person_saved_combined_comment_update
 -- This one is a little different, because it triggers using x_actions.liked,
 -- Rather than any row insert
 -- TODO a hack because local is not currently on the post_view table
--- https://github.com/LemmyNet/lemmy/pull/5616#discussion_r2064219628
+-- https://github.com/misaka4e21/LemmyMultisite/pull/5616#discussion_r2064219628
 -- person_saved_combined_post_delete
 CREATE FUNCTION r.person_liked_combined_post_delete ()
     RETURNS TRIGGER

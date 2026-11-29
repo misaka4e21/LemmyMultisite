@@ -1,5 +1,5 @@
 -- This adds on conflict do nothing triggers to all the insert_intos
--- Github issue: https://github.com/LemmyNet/lemmy/issues/1179
+-- Github issue: https://github.com/misaka4e21/LemmyMultisite/issues/1179
 CREATE OR REPLACE FUNCTION refresh_community ()
     RETURNS TRIGGER
     LANGUAGE plpgsql

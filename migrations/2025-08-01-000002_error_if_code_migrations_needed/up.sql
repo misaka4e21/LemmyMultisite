@@ -1,4 +1,4 @@
--- https://github.com/LemmyNet/lemmy/pull/5710
+-- https://github.com/misaka4e21/LemmyMultisite/pull/5710
 -- Uncomment to test:
 -- ALTER TABLE site DROP COLUMN instance_id; INSERT INTO site (name, public_key) VALUES ('', '');
 DO $$

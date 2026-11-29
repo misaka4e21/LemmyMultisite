@@ -1,11 +1,16 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-sudo docker compose down
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 
-for Item in alpha beta gamma delta epsilon; do
-  sudo mkdir -p volumes/pictrs_$Item
-  sudo chown -R 991:991 volumes/pictrs_$Item
+docker compose down
+
+mkdir -p volumes/pictrs
+mkdir -p volumes/multisite-pictrs
+mkdir -p volumes/multisite-postgres
+for instance in alpha beta gamma delta epsilon; do
+  mkdir -p "volumes/postgres_${instance}"
 done
 
-sudo docker compose up --build
+docker compose up --force-recreate

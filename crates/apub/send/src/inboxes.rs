@@ -22,7 +22,7 @@ use std::{
 /// sent to that inbox url. This delay currently needs to not be too small because the DB load is
 /// currently fairly high because of the current structure of storing inboxes for every person, not
 /// having a separate list of shared_inboxes, and the architecture of having every instance queue be
-/// fully separate. (see https://github.com/LemmyNet/lemmy/issues/3958)
+/// fully separate. (see https://github.com/misaka4e21/LemmyMultisite/issues/3958)
 #[expect(clippy::expect_used)]
 static FOLLOW_ADDITIONS_RECHECK_DELAY: LazyLock<chrono::TimeDelta> = LazyLock::new(|| {
   if *LEMMY_TEST_FAST_FEDERATION {

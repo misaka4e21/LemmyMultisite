@@ -377,7 +377,7 @@ pub async fn authenticate_with_oauth(
 
     // Extract the OAUTH email claim from the returned user_info
     // Some oauth providers like github return null for email in some cases.
-    // See https://github.com/LemmyNet/lemmy/issues/6609
+    // See https://github.com/misaka4e21/LemmyMultisite/issues/6609
     let email = read_user_info(&user_info, "email").map(|e| e.to_lowercase());
 
     // Lookup user by OAUTH email and link accounts. Only match by email if the provider

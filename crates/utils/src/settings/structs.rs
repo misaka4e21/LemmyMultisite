@@ -258,7 +258,7 @@ pub struct FederationWorkerConfig {
 pub struct PluginSettings {
   /// Where to load the .wasm file from, can be a local file path or URL
   #[doku(
-    example = "https://github.com/LemmyNet/lemmy-plugins/releases/download/0.1.1/go_replace_words.wasm"
+    example = "https://github.com/misaka4e21/lemmy-plugins/releases/download/0.1.1/go_replace_words.wasm"
   )]
   pub file: String,
   /// SHA256 hash of the .wasm file

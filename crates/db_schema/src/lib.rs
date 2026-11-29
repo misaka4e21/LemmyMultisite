@@ -162,7 +162,7 @@ pub enum NotificationTypeFilter {
 }
 
 // A necessary extension due to tsoa / OpenAPI spec issues with union enums.
-// See https://github.com/LemmyNet/lemmy-js-client/issues/1039
+// See https://github.com/misaka4e21/lemmy-js-client/issues/1039
 impl From<NotificationTypeFilter> for NotificationType {
   fn from(value: NotificationTypeFilter) -> Self {
     match value {
@@ -211,7 +211,7 @@ pub enum ModlogKindFilter {
 }
 
 // A necessary extension due to tsoa / OpenAPI spec issues with union enums.
-// See https://github.com/LemmyNet/lemmy-js-client/issues/1039
+// See https://github.com/misaka4e21/lemmy-js-client/issues/1039
 impl From<ModlogKindFilter> for ModlogKind {
   fn from(value: ModlogKindFilter) -> Self {
     match value {

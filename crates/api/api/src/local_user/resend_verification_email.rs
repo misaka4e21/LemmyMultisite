@@ -15,7 +15,7 @@ pub async fn resend_verification_email(
   let email = data.email.to_string();
 
   // For security, errors are not returned.
-  // https://github.com/LemmyNet/lemmy/issues/5277
+  // https://github.com/misaka4e21/LemmyMultisite/issues/5277
   let _ = try_resend_verification_email(&email, &context, &tenant).await;
 
   Ok(Json(SuccessResponse::default()))

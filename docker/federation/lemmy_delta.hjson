@@ -1,8 +1,8 @@
 {
-  port: 8571
+  port: 8536
   tls_enabled: false
   setup: {
-    hostname: lemmy-delta:8571
+    hostname: lemmy-delta
     admin_username: lemmy_delta
     admin_password: lemmylemmy
     site_name: lemmy-delta
@@ -10,7 +10,9 @@
   database: {
     connection: "postgres://lemmy:password@postgres_delta:5432/lemmy"
   }
+  bind: "0.0.0.0"
   pictrs: {
+    url: "http://pictrs:8080/"
     api_key: "my-pictrs-key"
   }
 }

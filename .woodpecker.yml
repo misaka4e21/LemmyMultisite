@@ -171,7 +171,7 @@ steps:
       CARGO_HOME: .cargo_home
       RUSTUP_HOME: .rustup_home
       LEMMY_TEST_FAST_FEDERATION: "1"
-      LEMMY_CONFIG_LOCATION: /woodpecker/src/github.com/LemmyNet/lemmy/config/config.hjson
+      LEMMY_CONFIG_LOCATION: /woodpecker/src/github.com/misaka4e21/LemmyMultisite/config/config.hjson
     commands:
       # Install pg_dump for the schema setup test (must match server version)
       - apt update && apt install -y lsb-release

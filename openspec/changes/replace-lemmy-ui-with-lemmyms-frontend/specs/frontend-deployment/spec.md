@@ -7,7 +7,7 @@ Defines how the self-hosted deployment serves the project frontend and exposes i
 ## ADDED Requirements
 
 ### Requirement: Deployment serves the project frontend
-The standard container deployment SHALL serve the production assets built from the `lemmyms-frontend` application as the site's user interface.
+The standard container deployment SHALL serve the production assets built from the `lemmyms-ui` application as the site's user interface.
 
 #### Scenario: User opens the site
 - **WHEN** a browser requests the site root or a frontend route

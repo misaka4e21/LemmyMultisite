@@ -20,7 +20,7 @@ Person, Community, Post, Comment, and Site SHALL have one canonical row per `ap_
 - **AND** each row has its own `origin_local_site_id`
 
 ### Requirement: Site presence controls visibility
-A site SHALL see an object only when the site has a presence row for that object. Creating a local object SHALL create the origin site's presence row. Receiving an activity SHALL create the destination site's presence row. The existence of a canonical row alone MUST NOT make an object visible to a site.
+A site SHALL see an object only when the site has a presence row for that object. Creating a local object SHALL create the origin site's presence row. Receiving an activity SHALL create the destination site's presence row. The existence of a canonical row alone MUST NOT make an object visible to a site. Optimizations to site-scoped post listings MUST preserve this visibility rule.
 
 #### Scenario: Activity not delivered
 - **WHEN** site A creates a local post
@@ -39,6 +39,11 @@ A site SHALL see an object only when the site has a presence row for that object
 #### Scenario: Existing local person without presence
 - **WHEN** the installation has a local Person row with no site presence
 - **THEN** the owning site gains a presence row for that Person
+
+#### Scenario: Local active listing preserves site scope
+- **WHEN** a client requests the local active post listing on site A
+- **THEN** the response includes only posts visible to site A
+- **AND** ranking and pagination return the same results as the unoptimized query
 
 ### Requirement: Origin moderation and local moderation are separate
 The canonical object SHALL store moderation and deletion state that the origin instance published. Site state rows SHALL store moderation that the local site applied. A local removal on site A MUST NOT change the canonical object or site B's view.

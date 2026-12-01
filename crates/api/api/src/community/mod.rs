@@ -8,7 +8,7 @@ use lemmy_db_schema::{
   source::community::{Community, CommunityActions, CommunityFollowerForm},
   traits::Followable,
 };
-use lemmy_db_schema_file::enums::{CommunityFollowerState, CommunityVisibility};
+use lemmy_db_schema_file::enums::CommunityFollowerState;
 use lemmy_db_views_community_moderator::{CommunityModeratorView, CommunityPersonBanView};
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_utils::error::LemmyResult;
@@ -52,7 +52,7 @@ pub(super) async fn do_follow_community(
     let is_local_admin =
       local_user_view.local_user.admin && local_user_view.person.local && community.local;
     let approval_required =
-      community.visibility == CommunityVisibility::Private && !is_mod && !is_local_admin;
+      community.visibility.requires_follower_approval() && !is_mod && !is_local_admin;
 
     let follow_state = if approval_required {
       // Private communities require manual approval

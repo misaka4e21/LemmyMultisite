@@ -9,6 +9,7 @@ Community moderators need to keep posts out of the default home feed without hid
 - Add a visibility option that hides posts from home feeds and limits browsing to accepted followers.
 - Add a visibility option that hides posts from home feeds while allowing anyone to browse.
 - Keep both communities visible in community and multi-community directories.
+- Keep both modes local to the current instance for federation, so remote instances cannot fetch or receive their posts.
 - Preserve the existing behavior of Public, Unlisted, Private, and local-only visibility options.
 
 ## Capabilities

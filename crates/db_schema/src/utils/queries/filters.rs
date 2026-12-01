@@ -1,8 +1,7 @@
 use diesel::{
   BoolExpressionMethods,
   ExpressionMethods,
-  dsl::IsNotNull,
-  helper_types::{Eq, NotEq, Or},
+  helper_types::{And, Eq, NotEq, Or},
 };
 use lemmy_db_schema_file::{
   aliases::my_instance_persons_actions,
@@ -37,6 +36,17 @@ pub fn filter_is_subscribed() -> IsSubscribedType {
 }
 
 type CommunityVisibilityType = NotEq<community::visibility, CommunityVisibility>;
+type CommunityVisibilityNotHomeHiddenType = And<
+  NotEq<community::visibility, CommunityVisibility>,
+  NotEq<community::visibility, CommunityVisibility>,
+>;
+
+/// Exclude communities configured to hide posts from the All feed.
+pub fn filter_not_home_hidden() -> CommunityVisibilityNotHomeHiddenType {
+  community::visibility
+    .ne(CommunityVisibility::HomeHiddenPublic)
+    .and(community::visibility.ne(CommunityVisibility::HomeHiddenFollowers))
+}
 
 type CommunityVisibilityNotUnlistedOrSubscribedType = Or<CommunityVisibilityType, IsSubscribedType>;
 
@@ -47,19 +57,35 @@ pub fn filter_unlisted_or_followed() -> CommunityVisibilityNotUnlistedOrSubscrib
     .or(filter_is_subscribed())
 }
 
+type CommunityVisibilityNotFollowerOnlyType = And<
+  NotEq<community::visibility, CommunityVisibility>,
+  NotEq<community::visibility, CommunityVisibility>,
+>;
 type CommunityVisibilityOrSubscribedType = Or<
   Or<
-    Or<CommunityVisibilityType, IsSubscribedType>,
-    IsNotNull<community_actions::became_moderator_at>,
+    Or<CommunityVisibilityNotFollowerOnlyType, IsSubscribedType>,
+    diesel::dsl::IsNotNull<community_actions::became_moderator_at>,
   >,
   local_user::admin,
 >;
-
 /// Show only non-private or followed communities
 pub fn filter_private_or_followed() -> CommunityVisibilityOrSubscribedType {
   community::visibility
     .ne(CommunityVisibility::Private)
+    .and(community::visibility.ne(CommunityVisibility::HomeHiddenFollowers))
     .or(filter_is_subscribed())
     .or(community_actions::became_moderator_at.is_not_null())
     .or(local_user::admin)
+}
+
+type HomeHiddenFollowersAcceptedType = Or<
+  NotEq<community::visibility, CommunityVisibility>,
+  Eq<community_actions::follow_state, Option<CommunityFollowerState>>,
+>;
+
+/// Pending follows do not grant access to home-feed-hidden follower-only communities.
+pub fn filter_home_hidden_followers_accepted() -> HomeHiddenFollowersAcceptedType {
+  community::visibility
+    .ne(CommunityVisibility::HomeHiddenFollowers)
+    .or(community_actions::follow_state.eq(Some(CommunityFollowerState::Accepted)))
 }

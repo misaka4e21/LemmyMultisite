@@ -222,7 +222,10 @@ impl<L: GetActorType, R: GetActorType> GetActorType for either::Either<L, R> {
 /// Marks object as public only if the community is public
 pub fn generate_to(community: &Community) -> LemmyResult<Vec<Url>> {
   let ap_id = community.ap_id.clone().into();
-  if community.visibility == CommunityVisibility::Public {
+  if matches!(
+    community.visibility,
+    CommunityVisibility::Public | CommunityVisibility::HomeHiddenPublic
+  ) {
     Ok(vec![ap_id, public()])
   } else {
     Ok(vec![
@@ -275,8 +278,12 @@ pub fn verify_visibility(to: &[Url], cc: &[Url], community: &ApubCommunity) -> L
   use CommunityVisibility::*;
   let object_is_public = [to, cc].iter().any(|set| set.contains(&public()));
   match community.visibility {
-    Public | Unlisted if !object_is_public => Err(UntranslatedError::ObjectIsNotPublic.into()),
-    Private if object_is_public => Err(UntranslatedError::ObjectIsNotPrivate.into()),
+    Public | Unlisted | HomeHiddenPublic if !object_is_public => {
+      Err(UntranslatedError::ObjectIsNotPublic.into())
+    }
+    Private | HomeHiddenFollowers if object_is_public => {
+      Err(UntranslatedError::ObjectIsNotPrivate.into())
+    }
     _ => Ok(()),
   }
 }

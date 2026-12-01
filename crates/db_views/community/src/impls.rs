@@ -743,6 +743,52 @@ mod tests {
 
   #[tokio::test]
   #[serial]
+  async fn home_hidden_communities_remain_in_directories() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = init_data(pool).await?;
+    let community = &data.communities[0];
+    MultiCommunity::update_entries(pool, data.multi_1.id, &vec![community.id]).await?;
+
+    for visibility in [
+      CommunityVisibility::HomeHiddenPublic,
+      CommunityVisibility::HomeHiddenFollowers,
+    ] {
+      Community::update(
+        pool,
+        community.id,
+        &CommunityUpdateForm {
+          visibility: Some(visibility),
+          ..Default::default()
+        },
+      )
+      .await?;
+
+      let communities = CommunityQuery {
+        local_user: Some(&data.local_user),
+        ..Default::default()
+      }
+      .list(pool, &data.site, &data.local_site)
+      .await?;
+      assert!(communities.iter().any(|c| c.community.id == community.id));
+
+      let multi_community_entries = CommunityQuery {
+        local_user: Some(&data.local_user),
+        multi_community_id: Some(data.multi_1.id),
+        ..Default::default()
+      }
+      .list(pool, &data.site, &data.local_site)
+      .await?;
+      assert!(multi_community_entries
+        .iter()
+        .any(|c| c.community.id == community.id));
+    }
+
+    cleanup(data, pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
   async fn community_sort_name() -> LemmyResult<()> {
     let pool = &build_db_pool_for_tests();
     let pool = &mut pool.into();

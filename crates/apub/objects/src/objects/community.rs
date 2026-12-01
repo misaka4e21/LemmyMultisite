@@ -136,7 +136,7 @@ impl Object for ApubCommunity {
       attributed_to: Some(AttributedTo::Lemmy(
         generate_moderators_url(&self.ap_id)?.into(),
       )),
-      manually_approves_followers: Some(self.visibility == CommunityVisibility::Private),
+      manually_approves_followers: Some(self.visibility.requires_follower_approval()),
       discoverable: Some(self.visibility != CommunityVisibility::Unlisted),
       tag: community_tags
         .into_iter()

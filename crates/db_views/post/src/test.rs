@@ -1284,6 +1284,137 @@ async fn post_listings_hidden_community(data: &mut Data) -> LemmyResult<()> {
 #[test_context(Data)]
 #[tokio::test]
 #[serial]
+async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()> {
+  let pool = &data.pool();
+  let pool = &mut pool.into();
+
+  Community::update(
+    pool,
+    data.community.id,
+    &CommunityUpdateForm {
+      visibility: Some(CommunityVisibility::HomeHiddenPublic),
+      ..Default::default()
+    },
+  )
+  .await?;
+
+  let all_posts = PostQuery {
+    listing_type: Some(ListingType::All),
+    ..data.default_post_query()
+  }
+  .list(pool, &data.site, &data.local_site)
+  .await?;
+  assert!(!all_posts.iter().any(|p| p.post.id == data.post.id));
+
+  let local_posts = PostQuery {
+    listing_type: Some(ListingType::Local),
+    ..data.default_post_query()
+  }
+  .list(pool, &data.site, &data.local_site)
+  .await?;
+  assert!(local_posts.iter().any(|p| p.post.id == data.post.id));
+
+  let community_posts = PostQuery {
+    community_id: Some(data.community.id),
+    ..data.default_post_query()
+  }
+  .list(pool, &data.site, &data.local_site)
+  .await?;
+  assert!(community_posts.iter().any(|p| p.post.id == data.post.id));
+
+  let multi_community = MultiCommunity::create(
+    pool,
+    &MultiCommunityInsertForm::new(
+      data.tegan.person.id,
+      data.tegan.person.instance_id,
+      "home-hidden-test".to_string(),
+      String::new(),
+    ),
+  )
+  .await?;
+  MultiCommunity::update_entries(pool, multi_community.id, &vec![data.community.id]).await?;
+  let multi_community_posts = PostQuery {
+    listing_type: Some(ListingType::All),
+    multi_community_id: Some(multi_community.id),
+    ..data.default_post_query()
+  }
+  .list(pool, &data.site, &data.local_site)
+  .await?;
+  assert!(multi_community_posts
+    .iter()
+    .any(|p| p.post.id == data.post.id));
+
+  assert!(PostView::read(pool, data.post.id, None, data.instance.id, false)
+    .await
+    .is_ok());
+
+  Community::update(
+    pool,
+    data.community.id,
+    &CommunityUpdateForm {
+      visibility: Some(CommunityVisibility::HomeHiddenFollowers),
+      ..Default::default()
+    },
+  )
+  .await?;
+
+  assert!(PostView::read(pool, data.post.id, None, data.instance.id, false)
+    .await
+    .is_err());
+  assert!(PostView::read(
+    pool,
+    data.post.id,
+    Some(&data.tegan.local_user),
+    data.instance.id,
+    false,
+  )
+  .await
+  .is_err());
+
+  CommunityActions::follow(
+    pool,
+    &CommunityFollowerForm::new(
+      data.community.id,
+      data.tegan.person.id,
+      CommunityFollowerState::ApprovalRequired,
+    ),
+  )
+  .await?;
+  assert!(PostView::read(
+    pool,
+    data.post.id,
+    Some(&data.tegan.local_user),
+    data.instance.id,
+    false,
+  )
+  .await
+  .is_err());
+
+  CommunityActions::follow(
+    pool,
+    &CommunityFollowerForm::new(
+      data.community.id,
+      data.tegan.person.id,
+      CommunityFollowerState::Accepted,
+    ),
+  )
+  .await?;
+  assert!(PostView::read(
+    pool,
+    data.post.id,
+    Some(&data.tegan.local_user),
+    data.instance.id,
+    false,
+  )
+  .await
+  .is_ok());
+
+  Ok(())
+}
+
+#[test_context(Data)]
+#[tokio::test]
+#[serial]
 async fn post_listing_instance_block_communities(data: &mut Data) -> LemmyResult<()> {
   const POST_FROM_BLOCKED_INSTANCE_COMMS: &str = "post on blocked instance";
   const HOWARD_POST: &str = "howard post";

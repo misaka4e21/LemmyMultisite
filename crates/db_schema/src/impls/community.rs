@@ -317,7 +317,10 @@ impl Community {
         .filter(not(
           community::deleted
             .or(community::removed)
-            .or(community::visibility.eq(CommunityVisibility::Private)),
+            .or(community::visibility.eq_any([
+              CommunityVisibility::Private,
+              CommunityVisibility::HomeHiddenFollowers,
+            ])),
         ))
         .order(community::random_number.asc())
         .select(community::id)

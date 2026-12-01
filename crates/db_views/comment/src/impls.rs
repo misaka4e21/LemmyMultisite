@@ -27,6 +27,8 @@ use lemmy_db_schema::{
     limit_fetch,
     queries::filters::{
       filter_blocked,
+      filter_home_hidden_followers_accepted,
+      filter_not_home_hidden,
       filter_is_subscribed,
       filter_private_or_followed,
       filter_unlisted_or_followed,
@@ -142,7 +144,9 @@ impl CommentView {
     // content, otherwise it is filtered out. Admins can view private community content
     // without restriction.
     if !my_local_user.is_admin() {
-      query = query.filter(filter_private_or_followed())
+      query = query
+        .filter(filter_private_or_followed())
+        .filter(filter_home_hidden_followers_accepted())
     }
     if my_local_user.is_none() {
       query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
@@ -287,9 +291,14 @@ impl CommentQuery<'_> {
     {
       query = query.filter(filter_unlisted_or_followed());
     }
+    if self.community_id.is_none() && listing_type == ListingType::All {
+      query = query.filter(filter_not_home_hidden());
+    }
 
     if !self.local_user.is_admin() {
-      query = query.filter(filter_private_or_followed())
+      query = query
+        .filter(filter_private_or_followed())
+        .filter(filter_home_hidden_followers_accepted())
     }
     if self.local_user.is_none() {
       query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
@@ -1003,6 +1012,101 @@ mod tests {
       .list(pool, &site, &data.local_site)
       .await?;
     assert_eq!(6, comments.len());
+
+    cleanup(data, pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn comment_listings_home_hidden_visibility() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = init_data(pool).await?;
+
+    Community::update(
+      pool,
+      data.community.id,
+      &CommunityUpdateForm {
+        visibility: Some(CommunityVisibility::HomeHiddenPublic),
+        ..Default::default()
+      },
+    )
+    .await?;
+
+    let all_comments = CommentQuery {
+      listing_type: Some(ListingType::All),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(!all_comments.iter().any(|c| c.comment.id == data.comment_0.id));
+
+    let community_comments = CommentQuery {
+      community_id: Some(data.community.id),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(community_comments
+      .iter()
+      .any(|c| c.comment.id == data.comment_0.id));
+
+    Community::update(
+      pool,
+      data.community.id,
+      &CommunityUpdateForm {
+        visibility: Some(CommunityVisibility::HomeHiddenFollowers),
+        ..Default::default()
+      },
+    )
+    .await?;
+
+    let non_follower_comments = CommentQuery {
+      community_id: Some(data.community.id),
+      local_user: Some(&data.holly.local_user),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(non_follower_comments.is_empty());
+
+    CommunityActions::follow(
+      pool,
+      &CommunityFollowerForm::new(
+        data.community.id,
+        data.holly.person.id,
+        CommunityFollowerState::ApprovalRequired,
+      ),
+    )
+    .await?;
+    let pending_follower_comments = CommentQuery {
+      community_id: Some(data.community.id),
+      local_user: Some(&data.holly.local_user),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(pending_follower_comments.is_empty());
+
+    CommunityActions::follow(
+      pool,
+      &CommunityFollowerForm::new(
+        data.community.id,
+        data.holly.person.id,
+        CommunityFollowerState::Accepted,
+      ),
+    )
+    .await?;
+    let follower_comments = CommentQuery {
+      community_id: Some(data.community.id),
+      local_user: Some(&data.holly.local_user),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(follower_comments
+      .iter()
+      .any(|c| c.comment.id == data.comment_0.id));
 
     cleanup(data, pool).await
   }

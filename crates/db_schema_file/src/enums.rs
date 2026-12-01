@@ -167,16 +167,27 @@ pub enum CommunityVisibility {
   LocalOnlyPrivate,
   /// Users need to be approved by mods before they are able to browse or post.
   Private,
+  /// Publicly browseable, but excluded from All feeds.
+  HomeHiddenPublic,
+  /// Only accepted followers can browse; posts are excluded from All feeds.
+  HomeHiddenFollowers,
 }
 
 impl CommunityVisibility {
+  pub fn requires_follower_approval(&self) -> bool {
+    matches!(self, Self::Private | Self::HomeHiddenFollowers)
+  }
+
   pub fn can_federate(&self) -> bool {
     use CommunityVisibility::*;
-    self != &LocalOnlyPublic && self != &LocalOnlyPrivate
+    !matches!(
+      self,
+      LocalOnlyPublic | LocalOnlyPrivate | HomeHiddenPublic | HomeHiddenFollowers
+    )
   }
   pub fn can_view_without_login(&self) -> bool {
     use CommunityVisibility::*;
-    self == &Public || self == &LocalOnlyPublic
+    self == &Public || self == &LocalOnlyPublic || self == &HomeHiddenPublic
   }
 }
 

@@ -9,11 +9,12 @@ The community visibility enum currently combines browsing access, federation beh
 **Goals:**
 - Add two visibility modes with home-feed exclusion and distinct browsing permissions.
 - Keep existing visibility modes and ActivityPub representations compatible.
-- Keep both new modes visible in community and multi-community directories.
+- Keep both new modes visible in this instance's community and multi-community directories.
+- Keep content in both new modes unavailable to remote instances over ActivityPub.
 
 **Non-Goals:**
 - Change the behavior of existing `Unlisted` or `Private` communities.
-- Change community federation or local-only behavior for the new modes.
+- Change the established behavior of existing federation or local-only modes.
 - Hide a community from search or direct links.
 
 ## Decisions
@@ -38,13 +39,16 @@ An alternative was treating the new modes as Unlisted in the shared helper. That
 
 ### Keep ActivityPub access and local feed behavior separate
 
-The public hidden mode remains publicly browseable and discoverable through the ActivityPub community representation. The followers-only mode advertises manually approved followers, like Private. Neither mode changes federation eligibility; only existing local-only visibility modes prevent federation. ActivityPub has no standard field for excluding posts from remote home feeds, so feed exclusion is guaranteed only by this server's All listing. The public hidden mode remains publicly accessible through local APIs even though feed visibility is filtered.
+Both new modes are local to this instance for federation purposes. They cannot be fetched or followed through ActivityPub, and the server does not send their community activities to remote instances. The public hidden mode allows anonymous and logged-in users on this instance to browse; the followers-only mode uses accepted local follow state. When a community changes from a federated visibility to either mode, the existing community Delete activity marks it removed on remote instances; changing back to a federated mode sends the corresponding undo. This withdraws remote cached content through the normal Lemmy removal path, although a remote server can retain copies outside its normal application state. Other instances must not be treated as reliable viewers for either mode.
+
+An alternative was to keep the public mode federated and rely on remote feed filtering. ActivityPub does not define a way to exclude posts from other servers' home feeds, so that would not meet the requirement that remote instances cannot access these posts.
 
 ## Risks / Trade-offs
 
 - [Visibility checks are spread across reads, feed queries, and ActivityPub conversion] -> Update each access path together and add tests for anonymous users, accepted followers, pending followers, moderators, and administrators.
 - [Database enum values cannot be safely removed in a simple rollback] -> Rollback application code first; if reverting the schema, migrate affected communities to Public or Private before rebuilding the enum.
 - [Some clients may not recognize the new enum values] -> Keep API values additive and provide frontend labels/descriptions; older clients may need to display an unknown value safely.
+- [Remote servers may retain copies outside their normal application state after a community is withdrawn] -> Send the existing community removal activity and deny future ActivityPub reads; do not promise deletion of independently saved copies.
 
 ## Migration Plan
 

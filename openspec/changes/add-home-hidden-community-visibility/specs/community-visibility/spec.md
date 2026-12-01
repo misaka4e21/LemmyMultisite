@@ -34,6 +34,21 @@ Moderators SHALL be able to set a community mode that keeps the community in com
 - **WHEN** a user lists communities or multi-communities
 - **THEN** the community remains discoverable in directory results
 
+### Requirement: Home-feed-hidden communities are local to this instance
+Communities using either home-feed-hidden mode SHALL remain local to the current instance and SHALL NOT expose community content or accept follows through ActivityPub.
+
+#### Scenario: Remote instance requests community content
+- **WHEN** a remote instance requests a community actor, post, or comment from a home-feed-hidden community through ActivityPub
+- **THEN** the request is not served
+
+#### Scenario: Community changes to a home-feed-hidden mode
+- **WHEN** a community changes from a federated visibility mode to either home-feed-hidden mode
+- **THEN** the instance sends a community removal activity so remote Lemmy instances hide their cached community content
+
+#### Scenario: Community changes back to a federated mode
+- **WHEN** a community changes from a home-feed-hidden mode to a federated visibility mode
+- **THEN** the instance sends a restoration activity for the community
+
 ### Requirement: Existing community visibility behavior is preserved
 Adding the home-feed-hidden modes MUST NOT change the behavior of Public, Unlisted, Private, or local-only community visibility modes.
 

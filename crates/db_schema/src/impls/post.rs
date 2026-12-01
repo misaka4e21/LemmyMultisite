@@ -163,6 +163,7 @@ impl Post {
         CommunityVisibility::Public,
         CommunityVisibility::Unlisted,
         CommunityVisibility::LocalOnlyPublic,
+        CommunityVisibility::HomeHiddenPublic,
       ]))
       .filter(post::published_at.ge(Utc::now().naive_utc() - SITEMAP_DAYS))
       .order(post::published_at.desc())

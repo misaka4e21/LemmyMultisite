@@ -112,7 +112,7 @@ impl Activity for Follow {
       Right(Left(c)) => {
         check_community_deleted_removed(&c)?;
         CommunityPersonBanView::check(&mut context.pool(), person.id, c.id).await?;
-        if c.visibility == CommunityVisibility::Private {
+        if c.visibility.requires_follower_approval() {
           let instance = Instance::read(&mut context.pool(), person.instance_id).await?;
           if [Some("kbin"), Some("mbin")].contains(&instance.software.as_deref()) {
             // TODO: change this to a minimum version check once private communities are supported
@@ -140,7 +140,9 @@ impl Activity for Follow {
             }
           }
           // Dont allow following local-only community via federation.
-          LocalOnlyPrivate | LocalOnlyPublic => return Err(LemmyErrorType::NotFound.into()),
+          LocalOnlyPrivate | LocalOnlyPublic | HomeHiddenPublic | HomeHiddenFollowers => {
+            return Err(LemmyErrorType::NotFound.into());
+          }
         };
         let form = CommunityFollowerForm {
           follow_activity_id: Some(self.id.clone().into()),

@@ -13,7 +13,7 @@ use lemmy_db_schema::source::{
   modlog::{Modlog, ModlogInsertForm},
   person::Person,
 };
-use lemmy_db_schema_file::enums::{CommunityFollowerState, CommunityVisibility};
+use lemmy_db_schema_file::enums::CommunityFollowerState;
 use lemmy_db_views_community::api::{AddModToCommunity, AddModToCommunityResponse};
 use lemmy_db_views_community_moderator::CommunityModeratorView;
 use lemmy_db_views_local_user::LocalUserView;
@@ -74,7 +74,7 @@ pub async fn add_mod_to_community(
 
         // If it's a private community and there is open follow request from the new mod,
         // auto-approve it
-        if community.visibility == CommunityVisibility::Private {
+        if community.visibility.requires_follower_approval() {
           let actions =
             CommunityActions::read(&mut conn.into(), tx_data.community_id, tx_data.person_id)
               .await?;

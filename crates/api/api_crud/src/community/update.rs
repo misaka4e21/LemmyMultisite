@@ -133,8 +133,8 @@ pub async fn edit_community(
     Modlog::create(&mut context.pool(), &[form]).await?;
   }
 
-  // If community visibility was changed to local-only, mark it as deleted on other instances. Also
-  // restore it if visibility is changed to public again.
+  // If community visibility was changed to a non-federated mode, mark it as deleted on other
+  // instances. Also restore it if visibility is changed to a federated mode again.
   if visibility_changed && !old_community.visibility.can_federate()
     || !community.visibility.can_federate()
   {

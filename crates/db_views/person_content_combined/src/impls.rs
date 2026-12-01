@@ -15,7 +15,10 @@ use lemmy_db_schema::{
   impls::local_user::LocalUserOptionHelper,
   source::combined::person_content::{PersonContentCombined, person_content_combined_keys as key},
   traits::InternalToCombinedView,
-  utils::{limit_fetch, queries::filters::filter_private_or_followed},
+  utils::{
+    limit_fetch,
+    queries::filters::{filter_home_hidden_followers_accepted, filter_private_or_followed},
+  },
 };
 use lemmy_db_schema_file::{
   InstanceId,
@@ -151,6 +154,7 @@ impl PersonContentCombinedQuery {
       // The creator id filter
       .filter(person_content_combined::creator_id.eq(self.creator_id))
       .filter(filter_private_or_followed())
+      .filter(filter_home_hidden_followers_accepted())
       .select(PostCommentCombinedViewInternal::as_select())
       .limit(limit)
       .into_boxed();

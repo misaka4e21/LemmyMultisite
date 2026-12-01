@@ -228,6 +228,9 @@ async fn check_community_content_fetchable(
         Err(LemmyErrorType::NotFound.into())
       }
     }
+    // These modes are available on this instance only. They must never expose community content
+    // through ActivityPub, even if a remote caller signs as a follower.
+    HomeHiddenPublic | HomeHiddenFollowers => Err(LemmyErrorType::NotFound.into()),
     LocalOnlyPublic | LocalOnlyPrivate => Err(LemmyErrorType::NotFound.into()),
   }
 }

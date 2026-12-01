@@ -31,7 +31,13 @@ use lemmy_db_schema::{
   },
   utils::{
     limit_fetch,
-    queries::filters::{filter_blocked, filter_private_or_followed, filter_unlisted_or_followed},
+    queries::filters::{
+      filter_blocked,
+      filter_home_hidden_followers_accepted,
+      filter_not_home_hidden,
+      filter_private_or_followed,
+      filter_unlisted_or_followed,
+    },
   },
 };
 use lemmy_db_schema_file::{
@@ -308,7 +314,8 @@ impl PostView {
             .or(post::comments.gt(0)),
         )
         // private communities can only by browsed by accepted followers
-        .filter(filter_private_or_followed());
+        .filter(filter_private_or_followed())
+        .filter(filter_home_hidden_followers_accepted());
     }
 
     let mut view = Commented::new(query)
@@ -362,6 +369,7 @@ impl PostView {
       .filter(post_actions::read_at.is_not_null())
       .filter(filter_blocked())
       .filter(filter_private_or_followed())
+      .filter(filter_home_hidden_followers_accepted())
       .limit(limit)
       .select(PostView::as_select())
       .into_boxed();
@@ -418,6 +426,7 @@ impl PostView {
       .filter(post_actions::hidden_at.is_not_null())
       .filter(filter_blocked())
       .filter(filter_private_or_followed())
+      .filter(filter_home_hidden_followers_accepted())
       .limit(limit)
       .select(PostView::as_select())
       .into_boxed();
@@ -615,11 +624,18 @@ impl PostQuery<'_> {
     {
       query = query.filter(filter_unlisted_or_followed());
     }
+    if self.community_id.is_none()
+      && self.multi_community_id.is_none()
+      && listing_type == ListingType::All
+    {
+      query = query.filter(filter_not_home_hidden());
+    }
     if !self.local_user.is_admin() {
       query = query
         .filter(post_site::removed.eq(false))
         .filter(post_site::ban_removed.eq(false))
         .filter(filter_private_or_followed())
+        .filter(filter_home_hidden_followers_accepted())
         // only show removed posts to admin
         .filter(community::removed.eq(false))
         .filter(community::local_removed.eq(false))

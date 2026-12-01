@@ -168,6 +168,7 @@ impl ModlogQuery<'_> {
         community::id.is_null().or(
           community::visibility
             .ne(CommunityVisibility::Private)
+            .and(community::visibility.ne(CommunityVisibility::HomeHiddenFollowers))
             .or(filter_is_subscribed()),
         ),
       );

@@ -28,7 +28,6 @@ use lemmy_db_schema::{
   source::{community::Community, community_tag::CommunityTag, multi_community::MultiCommunity},
   traits::ApubActor,
 };
-use lemmy_db_schema_file::enums::CommunityVisibility;
 use lemmy_db_views_community_follower_approval::PendingFollowerView;
 use lemmy_utils::{
   FEDERATION_CONTEXT,
@@ -94,7 +93,7 @@ async fn check_is_follower(
   context: Data<LemmyContext>,
   request: HttpRequest,
 ) -> LemmyResult<HttpResponse> {
-  if community.visibility != CommunityVisibility::Private {
+  if !community.visibility.requires_follower_approval() {
     return Ok(HttpResponse::BadRequest().body("must be a private community"));
   }
   // also check for http sig so that followers are not exposed publicly

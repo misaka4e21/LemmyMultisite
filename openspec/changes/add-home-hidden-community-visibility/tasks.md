@@ -12,7 +12,7 @@
 
 ## 2. User interface and translations
 
-- [ ] 2.1 Add labels and descriptions for both modes to community creation and editing controls, and verify each option can be selected and saved.
+- [x] 2.1 Add labels and descriptions for both modes to community creation and editing controls, and verify each option can be selected and saved.
 - [x] 2.2 Add English and Chinese translations and update the translation source/catalog as needed, and verify both JSON catalogs parse with the new keys.
 
 ## 3. Integration verification

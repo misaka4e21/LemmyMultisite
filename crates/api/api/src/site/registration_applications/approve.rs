@@ -6,6 +6,7 @@ use diesel_async::{AsyncConnection, RunQueryDsl};
 use lemmy_api_utils::{context::LemmyContext, utils::is_admin};
 use lemmy_db_schema::source::{
   local_user::{LocalUser, LocalUserUpdateForm},
+  login_token::LoginToken,
   registration_application::{RegistrationApplication, RegistrationApplicationUpdateForm},
 };
 use lemmy_db_schema_file::{
@@ -119,6 +120,11 @@ where
   if approved_local_user_view.local_user.email.is_some() {
     // Email sending may fail, but this won't revert the application approval
     notify(&approved_local_user_view, &data, &context)?;
+  }
+
+  // A deny *can* occur after an approve, so this is necessary to log them out forcefully.
+  if !data.approve {
+    LoginToken::invalidate_all(&mut context.pool(), approved_user_id).await?;
   }
 
   // Read the view

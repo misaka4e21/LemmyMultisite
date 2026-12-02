@@ -67,6 +67,8 @@ impl LocalSiteRateLimitUpdateForm {
       && self.search_interval_seconds.is_none()
       && self.import_user_settings_max_requests.is_none()
       && self.import_user_settings_interval_seconds.is_none()
+      && self.resend_verification_email_max_requests.is_none()
+      && self.resend_verification_email_interval_seconds.is_none()
       && self.updated_at.is_none()
   }
 }

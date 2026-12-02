@@ -26,12 +26,8 @@ pub async fn admin_change_username(
 ) -> LemmyResult<Json<SuccessResponse>> {
   is_admin(&local_user_view)?;
   let local_site = tenant.local_site();
-  let target = LocalUserView::read_person_for_site(
-    &mut context.pool(),
-    data.person_id,
-    local_site.id,
-  )
-  .await?;
+  let target =
+    LocalUserView::read_person_for_site(&mut context.pool(), data.person_id, local_site.id).await?;
   LocalUser::is_higher_admin_check(
     &mut context.pool(),
     local_user_view.person.id,

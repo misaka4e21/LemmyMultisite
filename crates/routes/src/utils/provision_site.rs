@@ -1,8 +1,7 @@
 use activitypub_federation::http_signatures::generate_actor_keypair;
 use chrono::Utc;
 use diesel::{
-  ExpressionMethods,
-  QueryDsl,
+  ExpressionMethods, QueryDsl,
   dsl::{exists, select},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};

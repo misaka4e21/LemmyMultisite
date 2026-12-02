@@ -4,12 +4,7 @@ use lemmy_db_schema_file::schema::local_user;
 use lemmy_db_schema_file::{
   PersonId,
   enums::{
-    CommentSortType,
-    ListingType,
-    LowBandwidthMode,
-    PostListingMode,
-    PostSortType,
-    VoteShow,
+    CommentSortType, ListingType, LowBandwidthMode, PostListingMode, PostSortType, VoteShow,
   },
   newtypes::{LocalSiteId, LocalUserId},
 };

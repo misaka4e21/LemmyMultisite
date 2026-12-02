@@ -3,11 +3,11 @@ use crate::{
   impls::presence::{default_local_site_id, ensure_community_site},
   source::{
     actor_language::CommunityLanguage,
-    local_site::LocalSite,
     community::{
       Community, CommunityActions, CommunityBlockForm, CommunityFollowerForm, CommunityInsertForm,
       CommunityModeratorForm, CommunityPersonBanForm, CommunityUpdateForm, CommunityUpsertForm,
     },
+    local_site::LocalSite,
     media::MediaReference,
     post::Post,
   },
@@ -314,14 +314,12 @@ impl Community {
 
     let try_pick = || {
       let mut query = community::table
-        .filter(not(
-          community::deleted
-            .or(community::removed)
-            .or(community::visibility.eq_any([
-              CommunityVisibility::Private,
-              CommunityVisibility::HomeHiddenFollowers,
-            ])),
-        ))
+        .filter(not(community::deleted.or(community::removed).or(
+          community::visibility.eq_any([
+            CommunityVisibility::Private,
+            CommunityVisibility::HomeHiddenFollowers,
+          ]),
+        )))
         .order(community::random_number.asc())
         .select(community::id)
         .into_boxed();

@@ -97,18 +97,18 @@ impl LocalSite {
               .chain(
                 community_names
                   .into_iter()
-                  .filter(|name| {
-                    lemmy_utils::utils::validation::is_valid_actor_name(name).is_err()
-                  })
+                  .filter(|name| lemmy_utils::utils::validation::is_valid_actor_name(name).is_err())
                   .map(|name| format!("community: {name}")),
               )
               .collect::<Vec<_>>();
             if !incompatible_names.is_empty() {
-              return Err(LemmyErrorType::Unknown(format!(
-                "Cannot enable federation until these local names are changed: {}",
-                incompatible_names.join(", ")
-              ))
-              .into());
+              return Err(
+                LemmyErrorType::Unknown(format!(
+                  "Cannot enable federation until these local names are changed: {}",
+                  incompatible_names.join(", ")
+                ))
+                .into(),
+              );
             }
           }
         }

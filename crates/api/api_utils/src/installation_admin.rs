@@ -1,10 +1,6 @@
 use crate::context::LemmyContext;
 use actix_web::{
-  FromRequest,
-  HttpRequest,
-  dev::Payload,
-  error::ErrorUnauthorized,
-  http::header::Header,
+  FromRequest, HttpRequest, dev::Payload, error::ErrorUnauthorized, http::header::Header,
 };
 use actix_web_httpauth::headers::authorization::{Authorization, Bearer};
 use chrono::{Duration, Utc};

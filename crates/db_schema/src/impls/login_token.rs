@@ -115,9 +115,7 @@ mod tests {
     person::{Person, PersonInsertForm},
   };
   use lemmy_diesel_utils::{
-    connection::build_db_pool_for_tests,
-    sensitive::SensitiveString,
-    traits::Crud,
+    connection::build_db_pool_for_tests, sensitive::SensitiveString, traits::Crud,
   };
   use lemmy_utils::error::LemmyResult;
   use pretty_assertions::assert_eq;

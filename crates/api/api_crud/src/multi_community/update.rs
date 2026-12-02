@@ -6,10 +6,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   tenant::TenantContext,
   utils::{
-    check_local_user_banned_or_deleted,
-    get_url_blocklist,
-    process_markdown_opt,
-    slur_regex,
+    check_local_user_banned_or_deleted, get_url_blocklist, process_markdown_opt, slur_regex,
   },
 };
 use lemmy_db_schema::source::multi_community::{MultiCommunity, MultiCommunityUpdateForm};

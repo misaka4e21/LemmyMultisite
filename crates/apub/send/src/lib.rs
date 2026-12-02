@@ -206,9 +206,9 @@ mod test {
     federation_allowlist::{FederationAllowList, FederationAllowListForm},
     federation_blocklist::{FederationBlockList, FederationBlockListForm},
     instance::InstanceForm,
-    person::{Person, PersonInsertForm},
     local_site::{LocalSite, LocalSiteInsertForm},
     local_site_rate_limit::{LocalSiteRateLimit, LocalSiteRateLimitInsertForm},
+    person::{Person, PersonInsertForm},
     site::{Site, SiteUpsertForm},
   };
   use lemmy_db_schema_file::newtypes::LocalSiteId;
@@ -249,8 +249,11 @@ mod test {
       };
       let pool = &mut context.pool();
       let local_instance = Instance::read_or_create(pool, "local.com").await?;
-      let site = Site::create(pool, &SiteUpsertForm::new("local test".into(), local_instance.id))
-        .await?;
+      let site = Site::create(
+        pool,
+        &SiteUpsertForm::new("local test".into(), local_instance.id),
+      )
+      .await?;
       let system = Person::create(
         pool,
         &PersonInsertForm::test_form(local_instance.id, "local_system"),
@@ -261,11 +264,7 @@ mod test {
         &LocalSiteInsertForm::new(site.id, system.id, local_instance.domain.clone()),
       )
       .await?;
-      LocalSiteRateLimit::create(
-        pool,
-        &LocalSiteRateLimitInsertForm::new(local_site.id),
-      )
-      .await?;
+      LocalSiteRateLimit::create(pool, &LocalSiteRateLimitInsertForm::new(local_site.id)).await?;
       let instances = vec![
         Instance::read_or_create(pool, "alpha.com").await?,
         Instance::read_or_create(pool, "beta.com").await?,

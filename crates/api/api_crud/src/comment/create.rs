@@ -9,15 +9,9 @@ use lemmy_api_utils::{
   send_activity::{ActivityChannel, SendActivityData},
   tenant::TenantContext,
   utils::{
-    check_comment_deleted_or_removed,
-    check_comment_depth,
-    check_community_user_action,
-    check_post_deleted_or_removed,
-    get_url_blocklist,
-    is_mod_or_admin,
-    process_markdown,
-    slur_regex,
-    update_read_comments,
+    check_comment_deleted_or_removed, check_comment_depth, check_community_user_action,
+    check_post_deleted_or_removed, get_url_blocklist, is_mod_or_admin, process_markdown,
+    slur_regex, update_read_comments,
   },
 };
 use lemmy_db_schema::{

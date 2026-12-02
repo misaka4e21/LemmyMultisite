@@ -87,12 +87,10 @@ pub async fn installation_create_site(
     },
   )
   .await?;
-  context
-    .rate_limit_cell()
-    .set_config_for_site(
-      view.local_site.id,
-      local_site_rate_limit_to_rate_limit_config(&view.local_site_rate_limit),
-    );
+  context.rate_limit_cell().set_config_for_site(
+    view.local_site.id,
+    local_site_rate_limit_to_rate_limit_config(&view.local_site_rate_limit),
+  );
   Ok(Json(view))
 }
 

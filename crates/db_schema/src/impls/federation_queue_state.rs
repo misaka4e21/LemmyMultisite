@@ -1,10 +1,6 @@
 use crate::source::federation_queue_state::FederationQueueState;
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
-  Insertable,
-  OptionalExtension,
-  QueryDsl,
+  BoolExpressionMethods, ExpressionMethods, Insertable, OptionalExtension, QueryDsl,
   SelectableHelper,
 };
 use diesel_async::RunQueryDsl;

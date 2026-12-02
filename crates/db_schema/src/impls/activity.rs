@@ -47,9 +47,7 @@ impl SentActivity {
     local_site_id: LocalSiteId,
   ) -> LemmyResult<Vec<Self>> {
     use lemmy_db_schema_file::schema::sent_activity::dsl::{
-      id,
-      local_site_id as site_id,
-      sent_activity,
+      id, local_site_id as site_id, sent_activity,
     };
     let conn = &mut get_conn(pool).await?;
     sent_activity
@@ -91,8 +89,8 @@ impl ReceivedActivity {
 mod tests {
 
   use super::*;
-  use lemmy_db_schema_file::enums::ActorType;
   use crate::test_data::TestData;
+  use lemmy_db_schema_file::enums::ActorType;
   use lemmy_diesel_utils::connection::build_db_pool_for_tests;
   use lemmy_utils::error::LemmyResult;
   use pretty_assertions::assert_eq;

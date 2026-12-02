@@ -15,8 +15,8 @@ use lemmy_db_schema::{
     person::{Person, PersonInsertForm},
     site::{Site, SiteUpsertForm},
   },
-  traits::Bannable,
   test_data::TestData,
+  traits::Bannable,
 };
 use lemmy_db_schema_file::{InstanceId, newtypes::LocalSiteId};
 use lemmy_db_views_local_user::{LocalUserView, api::AdminListUsers, impls::LocalUserQuery};

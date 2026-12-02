@@ -13,12 +13,9 @@ pub async fn admin_get_user(
   is_admin(&local_user_view)?;
   let person_id = person_id.into_inner();
 
-  let user = LocalUserView::read_person_for_site(
-    &mut context.pool(),
-    person_id,
-    tenant.local_site().id,
-  )
-  .await?;
+  let user =
+    LocalUserView::read_person_for_site(&mut context.pool(), person_id, tenant.local_site().id)
+      .await?;
 
   Ok(Json(user))
 }

@@ -1,11 +1,6 @@
 use crate::PrivateMessageView;
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
-  JoinOnDsl,
-  QueryDsl,
-  SelectableHelper,
-  dsl::exists,
+  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, QueryDsl, SelectableHelper, dsl::exists,
 };
 use diesel_async::RunQueryDsl;
 use lemmy_db_schema::source::person::Person;

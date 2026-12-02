@@ -1,15 +1,13 @@
 use deadpool::Runtime;
 use diesel::result::{
-  ConnectionError,
-  ConnectionResult,
+  ConnectionError, ConnectionResult,
   Error::{self as DieselError, QueryBuilderError},
 };
 use diesel_async::{
   AsyncConnection,
   pg::AsyncPgConnection,
   pooled_connection::{
-    AsyncDieselConnectionManager,
-    ManagerConfig,
+    AsyncDieselConnectionManager, ManagerConfig,
     deadpool::{Hook, HookError, Object as PooledConnection, Pool},
   },
 };

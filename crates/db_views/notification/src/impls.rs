@@ -1,11 +1,7 @@
 use crate::{CommentView, NotificationData, NotificationView, NotificationViewInternal};
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
-  NullableExpressionMethods,
-  PgExpressionMethods,
-  QueryDsl,
-  SelectableHelper,
+  BoolExpressionMethods, ExpressionMethods, NullableExpressionMethods, PgExpressionMethods,
+  QueryDsl, SelectableHelper,
   dsl::{exists, not},
 };
 use diesel_async::RunQueryDsl;
@@ -19,9 +15,7 @@ use lemmy_db_schema::{
   utils::{
     limit_fetch,
     queries::filters::{
-      filter_blocked,
-      filter_home_hidden_followers_accepted,
-      filter_private_or_followed,
+      filter_blocked, filter_home_hidden_followers_accepted, filter_private_or_followed,
     },
   },
 };
@@ -30,16 +24,8 @@ use lemmy_db_schema_file::{
   enums::NotificationType,
   newtypes::{LocalSiteId, NotificationId},
   schema::{
-    comment,
-    comment_site,
-    community,
-    modlog,
-    notification,
-    person,
-    post,
-    post_site,
-    private_message,
-    private_message_site,
+    comment, comment_site, community, modlog, notification, person, post, post_site,
+    private_message, private_message_site,
   },
 };
 use lemmy_db_views_modlog::ModlogView;
@@ -49,11 +35,7 @@ use lemmy_db_views_private_message::PrivateMessageView;
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
   pagination::{
-    CursorData,
-    PagedResponse,
-    PaginationCursor,
-    PaginationCursorConversion,
-    paginate_response,
+    CursorData, PagedResponse, PaginationCursor, PaginationCursorConversion, paginate_response,
   },
 };
 use lemmy_utils::error::{LemmyErrorExt, LemmyErrorType, LemmyResult};
@@ -80,7 +62,11 @@ impl NotificationView {
         my_person.origin_local_site_id,
       ))
       .filter(community::id.is_null().or(filter_private_or_followed()))
-      .filter(community::id.is_null().or(filter_home_hidden_followers_accepted()))
+      .filter(
+        community::id
+          .is_null()
+          .or(filter_home_hidden_followers_accepted()),
+      )
       // Don't count replies from blocked users
       .filter(filter_blocked())
       .select(count(notification::id))
@@ -170,7 +156,11 @@ impl NotificationQuery {
           my_person.origin_local_site_id,
         ))
         .filter(community::id.is_null().or(filter_private_or_followed()))
-        .filter(community::id.is_null().or(filter_home_hidden_followers_accepted()))
+        .filter(
+          community::id
+            .is_null()
+            .or(filter_home_hidden_followers_accepted()),
+        )
         .limit(limit)
         .select(NotificationViewInternal::as_select())
         .into_boxed();

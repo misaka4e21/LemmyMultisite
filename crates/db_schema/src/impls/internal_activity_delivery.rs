@@ -1,15 +1,9 @@
 use crate::source::internal_activity_delivery::{
-  InternalActivityDelivery,
-  InternalActivityDeliveryForm,
+  InternalActivityDelivery, InternalActivityDeliveryForm,
 };
 use chrono::Utc;
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
-  QueryDsl,
-  SelectableHelper,
-  dsl::insert_into,
-  update,
+  BoolExpressionMethods, ExpressionMethods, QueryDsl, SelectableHelper, dsl::insert_into, update,
 };
 use diesel_async::RunQueryDsl;
 use lemmy_db_schema_file::schema::internal_activity_delivery;

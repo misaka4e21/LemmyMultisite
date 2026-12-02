@@ -19,18 +19,10 @@ use lemmy_db_schema::{
   },
 };
 use lemmy_db_schema_file::{
-  InstanceId,
-  PersonId,
+  InstanceId, PersonId,
   enums::{
-    CommentSortType,
-    ImageMode,
-    ListingType,
-    LowBandwidthMode,
-    PostListingMode,
-    PostSortType,
-    RegistrationMode,
-    VoteSettings,
-    VoteShow,
+    CommentSortType, ImageMode, ListingType, LowBandwidthMode, PostListingMode, PostSortType,
+    RegistrationMode, VoteSettings, VoteShow,
   },
   newtypes::{CommunityId, LanguageId, MultiCommunityId, OAuthProviderId, TaglineId},
 };

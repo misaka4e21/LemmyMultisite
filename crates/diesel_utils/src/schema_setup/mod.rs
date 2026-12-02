@@ -2,18 +2,12 @@ mod diff_check;
 use anyhow::{Context, anyhow};
 use chrono::TimeDelta;
 use diesel::{
-  BoolExpressionMethods,
-  Connection,
-  ExpressionMethods,
-  PgConnection,
-  QueryDsl,
-  RunQueryDsl,
+  BoolExpressionMethods, Connection, ExpressionMethods, PgConnection, QueryDsl, RunQueryDsl,
   connection::SimpleConnection,
   dsl::exists,
   migration::{Migration, MigrationVersion},
   pg::Pg,
-  select,
-  update,
+  select, update,
 };
 use diesel_migrations::MigrationHarness;
 use std::time::Instant;
@@ -602,22 +596,9 @@ mod tests {
 
   fn check_multisite_backfill(conn: &mut PgConnection) -> LemmyResult<()> {
     use lemmy_db_schema_file::schema::{
-      comment,
-      comment_site,
-      community,
-      community_site,
-      federation_allowlist,
-      federation_queue_state,
-      local_site,
-      local_user,
-      media_object,
-      media_reference,
-      person,
-      person_site,
-      post,
-      post_site,
-      received_activity,
-      sent_activity,
+      comment, comment_site, community, community_site, federation_allowlist,
+      federation_queue_state, local_site, local_user, media_object, media_reference, person,
+      person_site, post, post_site, received_activity, sent_activity,
     };
 
     let (site_id, hostname): (i32, String) = local_site::table

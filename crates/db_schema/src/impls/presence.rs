@@ -877,7 +877,7 @@ mod tests {
     private_message::{PrivateMessage, PrivateMessageInsertForm},
     site::{Site, SiteUpsertForm},
   };
-use chrono::Utc;
+  use chrono::Utc;
   use lemmy_diesel_utils::{connection::build_db_pool_for_tests, traits::Crud};
   use serial_test::serial;
 
@@ -935,7 +935,11 @@ use chrono::Utc;
       ensure_private_message_site(pool, site_id, message.id, "both").await?;
     }
     set_comment_site_removed(pool, data.local_site.id, comment.id, true).await?;
-    assert!(delete_comment_for_site(pool, data.local_site.id, comment.id).await.is_err());
+    assert!(
+      delete_comment_for_site(pool, data.local_site.id, comment.id)
+        .await
+        .is_err()
+    );
     set_comment_site_removed(pool, data.local_site.id, comment.id, false).await?;
     let (posts, comments, messages) =
       set_creator_content_site_removed(pool, data.local_site.id, data.person.id, true).await?;
@@ -944,7 +948,10 @@ use chrono::Utc;
     assert_eq!(messages, vec![message.id]);
     let conn = &mut get_conn(pool).await?;
     diesel::update(post_site::table.find((second.id, post.id)))
-      .set((post_site::removed.eq(false), post_site::ban_removed.eq(false)))
+      .set((
+        post_site::removed.eq(false),
+        post_site::ban_removed.eq(false),
+      ))
       .execute(conn)
       .await?;
     diesel::update(comment_site::table.find((data.local_site.id, comment.id)))
@@ -952,7 +959,10 @@ use chrono::Utc;
       .execute(conn)
       .await?;
     diesel::update(comment_site::table.find((second.id, comment.id)))
-      .set((comment_site::removed.eq(false), comment_site::ban_removed.eq(false)))
+      .set((
+        comment_site::removed.eq(false),
+        comment_site::ban_removed.eq(false),
+      ))
       .execute(conn)
       .await?;
     diesel::update(community_site::table.find((second.id, community.id)))
@@ -1041,7 +1051,7 @@ use chrono::Utc;
     let unique = Utc::now().timestamp_nanos_opt().unwrap_or_default();
     let domain = format!("presence-test-{unique}.example");
     let instance = Instance::read_or_create(pool, &domain).await?;
-      let site = Site::create(
+    let site = Site::create(
       pool,
       &SiteUpsertForm {
         ap_id: Some(url::Url::parse(&format!("http://{domain}/site"))?.into()),

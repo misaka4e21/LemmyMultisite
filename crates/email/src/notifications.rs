@@ -1,10 +1,6 @@
 use crate::{inbox_link, send::send_email, user_language};
 use lemmy_db_schema::source::{
-  comment::Comment,
-  community::Community,
-  local_site::LocalSite,
-  person::Person,
-  post::Post,
+  comment::Comment, community::Community, local_site::LocalSite, person::Person, post::Post,
 };
 use lemmy_db_schema_file::enums::ModlogKind;
 use lemmy_db_views_local_user::LocalUserView;

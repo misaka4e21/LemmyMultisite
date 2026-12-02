@@ -1,13 +1,7 @@
 use crate::{CommentSlimView, CommentView};
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
-  JoinOnDsl,
-  NullableExpressionMethods,
-  PgTextExpressionMethods,
-  QueryDsl,
-  SelectableHelper,
-  dsl::exists,
+  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods,
+  PgTextExpressionMethods, QueryDsl, SelectableHelper, dsl::exists,
 };
 use diesel_async::RunQueryDsl;
 use diesel_ltree::{Ltree, LtreeExtensions, nlevel};
@@ -26,35 +20,23 @@ use lemmy_db_schema::{
   utils::{
     limit_fetch,
     queries::filters::{
-      filter_blocked,
-      filter_home_hidden_followers_accepted,
-      filter_not_home_hidden,
-      filter_is_subscribed,
-      filter_private_or_followed,
-      filter_unlisted_or_followed,
+      filter_blocked, filter_home_hidden_followers_accepted, filter_is_subscribed,
+      filter_not_home_hidden, filter_private_or_followed, filter_unlisted_or_followed,
     },
   },
 };
 use lemmy_db_schema_file::{
-  InstanceId,
-  PersonId,
+  InstanceId, PersonId,
   enums::{
     CommentSortType::{self, *},
-    CommunityVisibility,
-    ListingType,
+    CommunityVisibility, ListingType,
   },
   joins::{
-    creator_community_actions_join,
-    creator_community_instance_actions_join,
-    creator_home_instance_actions_join,
-    creator_local_instance_actions_join,
-    creator_local_user_admin_join,
-    my_comment_actions_join,
-    my_community_actions_join,
-    my_instance_communities_actions_join,
-    my_instance_persons_actions_join_1,
-    my_local_user_admin_join,
-    my_person_actions_join,
+    creator_community_actions_join, creator_community_instance_actions_join,
+    creator_home_instance_actions_join, creator_local_instance_actions_join,
+    creator_local_user_admin_join, my_comment_actions_join, my_community_actions_join,
+    my_instance_communities_actions_join, my_instance_persons_actions_join_1,
+    my_local_user_admin_join, my_person_actions_join,
   },
   newtypes::{CommentId, CommunityId, PostId},
   schema::{comment, comment_site, community, local_site, person, post, site},
@@ -62,11 +44,7 @@ use lemmy_db_schema_file::{
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
   pagination::{
-    CursorData,
-    PagedResponse,
-    PaginationCursor,
-    PaginationCursorConversion,
-    paginate_response,
+    CursorData, PagedResponse, PaginationCursor, PaginationCursorConversion, paginate_response,
   },
   traits::Crud,
   utils::{Subpath, fuzzy_search, now, seconds_to_pg_interval},
@@ -441,13 +419,8 @@ mod tests {
       actor_language::LocalUserLanguage,
       comment::{Comment, CommentActions, CommentInsertForm, CommentLikeForm, CommentUpdateForm},
       community::{
-        Community,
-        CommunityActions,
-        CommunityFollowerForm,
-        CommunityInsertForm,
-        CommunityModeratorForm,
-        CommunityPersonBanForm,
-        CommunityUpdateForm,
+        Community, CommunityActions, CommunityFollowerForm, CommunityInsertForm,
+        CommunityModeratorForm, CommunityPersonBanForm, CommunityUpdateForm,
       },
       instance::Instance,
       language::Language,
@@ -1039,7 +1012,11 @@ mod tests {
     }
     .list(pool, &data.site, &data.local_site)
     .await?;
-    assert!(!all_comments.iter().any(|c| c.comment.id == data.comment_0.id));
+    assert!(
+      !all_comments
+        .iter()
+        .any(|c| c.comment.id == data.comment_0.id)
+    );
 
     let community_comments = CommentQuery {
       community_id: Some(data.community.id),
@@ -1047,9 +1024,11 @@ mod tests {
     }
     .list(pool, &data.site, &data.local_site)
     .await?;
-    assert!(community_comments
-      .iter()
-      .any(|c| c.comment.id == data.comment_0.id));
+    assert!(
+      community_comments
+        .iter()
+        .any(|c| c.comment.id == data.comment_0.id)
+    );
 
     Community::update(
       pool,
@@ -1104,9 +1083,11 @@ mod tests {
     }
     .list(pool, &data.site, &data.local_site)
     .await?;
-    assert!(follower_comments
-      .iter()
-      .any(|c| c.comment.id == data.comment_0.id));
+    assert!(
+      follower_comments
+        .iter()
+        .any(|c| c.comment.id == data.comment_0.id)
+    );
 
     cleanup(data, pool).await
   }

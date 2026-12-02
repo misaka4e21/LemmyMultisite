@@ -1,7 +1,6 @@
 use crate::{NotificationData, NotificationView, impls::NotificationQuery};
 use lemmy_db_schema::{
-  NotificationTypeFilter,
-  assert_length,
+  NotificationTypeFilter, assert_length,
   source::{
     comment::{Comment, CommentInsertForm},
     community::{Community, CommunityInsertForm},
@@ -160,8 +159,8 @@ async fn test_private_message() -> LemmyResult<()> {
 async fn site_removed_private_message_is_hidden_from_notifications() -> LemmyResult<()> {
   use lemmy_db_schema::{
     impls::presence::{
-      ensure_comment_site, ensure_local_person_site, ensure_post_site,
-      ensure_private_message_site, set_creator_content_site_removed,
+      ensure_comment_site, ensure_local_person_site, ensure_post_site, ensure_private_message_site,
+      set_creator_content_site_removed,
     },
     test_data::TestData,
   };

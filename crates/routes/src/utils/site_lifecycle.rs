@@ -1,7 +1,6 @@
 use chrono::Utc;
 use diesel::{
-  ExpressionMethods,
-  QueryDsl,
+  ExpressionMethods, QueryDsl,
   dsl::{delete, insert_into, update},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};

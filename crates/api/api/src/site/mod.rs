@@ -10,10 +10,10 @@ pub mod purge;
 pub mod registration_applications;
 
 #[cfg(test)]
-mod configuration_tenant_tests;
+mod admin_user_tests;
 #[cfg(test)]
-mod oauth_tenant_tests;
+mod configuration_tenant_tests;
 #[cfg(test)]
 mod local_name_tests;
 #[cfg(test)]
-mod admin_user_tests;
+mod oauth_tenant_tests;

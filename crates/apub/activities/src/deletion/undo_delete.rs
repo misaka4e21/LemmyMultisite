@@ -7,9 +7,7 @@ use crate::{
   },
 };
 use activitypub_federation::{
-  config::Data,
-  kinds::activity::UndoType,
-  protocol::verification::verify_urls_match,
+  config::Data, kinds::activity::UndoType, protocol::verification::verify_urls_match,
   traits::Activity,
 };
 use lemmy_api_utils::{context::LemmyContext, notify::notify_mod_action};

@@ -1,6 +1,5 @@
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
+  BoolExpressionMethods, ExpressionMethods,
   helper_types::{And, Eq, NotEq, Or},
 };
 use lemmy_db_schema_file::{

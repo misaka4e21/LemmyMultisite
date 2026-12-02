@@ -9,10 +9,7 @@ use lemmy_db_schema::{
   impls::{
     actor_language::UNDETERMINED_ID,
     presence::{
-      ensure_community_site,
-      ensure_post_site,
-      set_post_site_featured,
-      set_post_site_locked,
+      ensure_community_site, ensure_post_site, set_post_site_featured, set_post_site_locked,
       set_post_site_removed,
     },
   },
@@ -20,22 +17,13 @@ use lemmy_db_schema::{
     actor_language::LocalUserLanguage,
     comment::{Comment, CommentInsertForm},
     community::{
-      Community,
-      CommunityActions,
-      CommunityBlockForm,
-      CommunityFollowerForm,
-      CommunityInsertForm,
-      CommunityModeratorForm,
-      CommunityPersonBanForm,
-      CommunityUpdateForm,
+      Community, CommunityActions, CommunityBlockForm, CommunityFollowerForm, CommunityInsertForm,
+      CommunityModeratorForm, CommunityPersonBanForm, CommunityUpdateForm,
     },
     community_tag::{CommunityTag, CommunityTagInsertForm, PostCommunityTag},
     images::{ImageDetails, ImageDetailsInsertForm},
     instance::{
-      Instance,
-      InstanceActions,
-      InstanceBanForm,
-      InstanceCommunitiesBlockForm,
+      Instance, InstanceActions, InstanceBanForm, InstanceCommunitiesBlockForm,
       InstancePersonsBlockForm,
     },
     keyword_block::LocalUserKeywordBlock,
@@ -1340,13 +1328,17 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
   }
   .list(pool, &data.site, &data.local_site)
   .await?;
-  assert!(multi_community_posts
-    .iter()
-    .any(|p| p.post.id == data.post.id));
+  assert!(
+    multi_community_posts
+      .iter()
+      .any(|p| p.post.id == data.post.id)
+  );
 
-  assert!(PostView::read(pool, data.post.id, None, data.instance.id, false)
-    .await
-    .is_ok());
+  assert!(
+    PostView::read(pool, data.post.id, None, data.instance.id, false)
+      .await
+      .is_ok()
+  );
 
   Community::update(
     pool,
@@ -1358,18 +1350,22 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
   )
   .await?;
 
-  assert!(PostView::read(pool, data.post.id, None, data.instance.id, false)
+  assert!(
+    PostView::read(pool, data.post.id, None, data.instance.id, false)
+      .await
+      .is_err()
+  );
+  assert!(
+    PostView::read(
+      pool,
+      data.post.id,
+      Some(&data.tegan.local_user),
+      data.instance.id,
+      false,
+    )
     .await
-    .is_err());
-  assert!(PostView::read(
-    pool,
-    data.post.id,
-    Some(&data.tegan.local_user),
-    data.instance.id,
-    false,
-  )
-  .await
-  .is_err());
+    .is_err()
+  );
 
   CommunityActions::follow(
     pool,
@@ -1380,15 +1376,17 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     ),
   )
   .await?;
-  assert!(PostView::read(
-    pool,
-    data.post.id,
-    Some(&data.tegan.local_user),
-    data.instance.id,
-    false,
-  )
-  .await
-  .is_err());
+  assert!(
+    PostView::read(
+      pool,
+      data.post.id,
+      Some(&data.tegan.local_user),
+      data.instance.id,
+      false,
+    )
+    .await
+    .is_err()
+  );
 
   CommunityActions::follow(
     pool,
@@ -1399,15 +1397,17 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     ),
   )
   .await?;
-  assert!(PostView::read(
-    pool,
-    data.post.id,
-    Some(&data.tegan.local_user),
-    data.instance.id,
-    false,
-  )
-  .await
-  .is_ok());
+  assert!(
+    PostView::read(
+      pool,
+      data.post.id,
+      Some(&data.tegan.local_user),
+      data.instance.id,
+      false,
+    )
+    .await
+    .is_ok()
+  );
 
   Ok(())
 }

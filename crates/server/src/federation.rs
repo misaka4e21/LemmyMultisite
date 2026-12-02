@@ -1,7 +1,6 @@
 use activitypub_federation::config::FederationConfig;
 use actix_web::{
-  Error,
-  HttpMessage,
+  Error, HttpMessage,
   body::MessageBody,
   dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
   error::ErrorInternalServerError,

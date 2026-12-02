@@ -5,9 +5,9 @@ use crate::source::{
   person::{Person, PersonInsertForm},
   site::{Site, SiteUpsertForm},
 };
+use chrono::Utc;
 use lemmy_diesel_utils::{connection::DbPool, traits::Crud};
 use lemmy_utils::error::LemmyResult;
-use chrono::Utc;
 
 pub struct TestData {
   pub instance: Instance,
@@ -18,7 +18,10 @@ pub struct TestData {
 
 impl TestData {
   pub async fn create(pool: &mut DbPool<'_>) -> LemmyResult<Self> {
-    let domain = format!("test-{}.example", Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let domain = format!(
+      "test-{}.example",
+      Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
     let instance = Instance::read_or_create(pool, &domain).await?;
 
     let site_form = SiteUpsertForm {

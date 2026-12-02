@@ -1,32 +1,19 @@
 use crate::{
-  CommentReportView,
-  CommunityReportView,
-  LocalUserView,
-  PostReportView,
-  PrivateMessageReportView,
-  ReportCombinedView,
-  ReportCombinedViewInternal,
+  CommentReportView, CommunityReportView, LocalUserView, PostReportView, PrivateMessageReportView,
+  ReportCombinedView, ReportCombinedViewInternal,
 };
 use chrono::{DateTime, Days, Utc};
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
-  JoinOnDsl,
-  PgExpressionMethods,
-  QueryDsl,
+  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, PgExpressionMethods, QueryDsl,
   SelectableHelper,
   dsl::{exists, not},
 };
 use diesel_async::RunQueryDsl;
 use i_love_jesus::{SortDirection, asc_if};
 use lemmy_db_schema::{
-  ReportSortType,
-  ReportType,
+  ReportSortType, ReportType,
   impls::presence::{
-    SiteReportId,
-    SiteReportState,
-    combined_report_id,
-    local_site_id_for_person,
+    SiteReportId, SiteReportState, combined_report_id, local_site_id_for_person,
     read_report_site_state,
   },
   source::{
@@ -38,22 +25,11 @@ use lemmy_db_schema::{
 };
 use lemmy_db_schema_file::{
   newtypes::{
-    CommentReportId,
-    CommunityId,
-    CommunityReportId,
-    LocalSiteId,
-    PostId,
-    PostReportId,
-    PrivateMessageReportId,
-    ReportCombinedId,
+    CommentReportId, CommunityId, CommunityReportId, LocalSiteId, PostId, PostReportId,
+    PrivateMessageReportId, ReportCombinedId,
   },
   schema::{
-    comment_report,
-    community_actions,
-    local_user,
-    local_site,
-    post_report,
-    report_combined,
+    comment_report, community_actions, local_site, local_user, post_report, report_combined,
     report_site,
   },
 };
@@ -61,11 +37,7 @@ use lemmy_db_views_report_combined_sql::report_combined_joins;
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
   pagination::{
-    CursorData,
-    PagedResponse,
-    PaginationCursor,
-    PaginationCursorConversion,
-    paginate_response,
+    CursorData, PagedResponse, PaginationCursor, PaginationCursorConversion, paginate_response,
   },
   traits::Crud,
 };
@@ -79,7 +51,9 @@ async fn report_state_for_person(
 ) -> Option<SiteReportState> {
   let site_id = local_site_id_for_person(pool, my_person.id).await.ok()??;
   let combined_id = combined_report_id(pool, report).await.ok()?;
-  read_report_site_state(pool, site_id, combined_id).await.ok()
+  read_report_site_state(pool, site_id, combined_id)
+    .await
+    .ok()
 }
 
 /// Report ids visible to a site, including local reports that predate explicit site rows.
@@ -123,11 +97,13 @@ async fn visible_report_ids_for_site(
       states.entry(id).or_insert(resolved);
     }
   }
-  Ok(states
-    .into_iter()
-    .filter(|(_, resolved)| !unresolved_only || !*resolved)
-    .map(|(id, _)| id)
-    .collect())
+  Ok(
+    states
+      .into_iter()
+      .filter(|(_, resolved)| !unresolved_only || !*resolved)
+      .map(|(id, _)| id)
+      .collect(),
+  )
 }
 
 impl ReportCombinedViewInternal {
@@ -174,7 +150,8 @@ impl ReportCombinedViewInternal {
     let Some(ReportCombinedView::Post(mut p)) = res else {
       return Err(LemmyErrorType::NotFound.into());
     };
-    if let Some(state) = report_state_for_person(pool, my_person, SiteReportId::Post(report_id)).await
+    if let Some(state) =
+      report_state_for_person(pool, my_person, SiteReportId::Post(report_id)).await
     {
       p.post_report.resolved = state.resolved;
       p.post_report.resolver_id = state.resolver_id;
@@ -330,8 +307,7 @@ impl ReportCombinedQuery {
     };
 
     let unresolved_only = self.unresolved_only.unwrap_or_default();
-    let site_report_ids =
-      visible_report_ids_for_site(pool, local_site_id, unresolved_only).await?;
+    let site_report_ids = visible_report_ids_for_site(pool, local_site_id, unresolved_only).await?;
 
     let mut query = report_combined_joins(user.person.id, user.person.instance_id)
       .filter(report_combined::id.eq_any(site_report_ids))
@@ -576,17 +552,13 @@ impl InternalToCombinedView for ReportCombinedViewInternal {
 mod tests {
 
   use crate::{
-    LocalUserView,
-    ReportCombinedView,
-    ReportCombinedViewInternal,
-    impls::ReportCombinedQuery,
+    LocalUserView, ReportCombinedView, ReportCombinedViewInternal, impls::ReportCombinedQuery,
   };
   use chrono::{Days, Utc};
   use diesel::{ExpressionMethods, QueryDsl, update};
   use diesel_async::RunQueryDsl;
   use lemmy_db_schema::{
-    ReportType,
-    assert_length,
+    ReportType, assert_length,
     source::{
       comment::{Comment, CommentInsertForm},
       comment_report::{CommentReport, CommentReportForm, UpdateCommentReportForm},
@@ -599,13 +571,11 @@ mod tests {
       post_report::{PostReport, PostReportForm, UpdatePostReportForm},
       private_message::{PrivateMessage, PrivateMessageInsertForm},
       private_message_report::{
-        PrivateMessageReport,
-        PrivateMessageReportForm,
-        UpdatePrivateMessageReportForm,
+        PrivateMessageReport, PrivateMessageReportForm, UpdatePrivateMessageReportForm,
       },
     },
-    traits::{Bannable, Reportable},
     test_data::TestData,
+    traits::{Bannable, Reportable},
   };
   use lemmy_db_schema_file::schema::report_combined;
   use lemmy_diesel_utils::{
@@ -768,10 +738,7 @@ mod tests {
   #[serial]
   async fn own_report_is_visible_only_in_receiving_site() -> LemmyResult<()> {
     use lemmy_db_schema::impls::presence::{
-      SiteReportId,
-      combined_report_id,
-      ensure_report_site,
-      resolve_report_for_site,
+      SiteReportId, combined_report_id, ensure_report_site, resolve_report_for_site,
     };
     use lemmy_db_schema_file::newtypes::LocalSiteId;
 

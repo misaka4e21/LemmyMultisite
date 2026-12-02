@@ -1,17 +1,10 @@
 use crate::{
-  FederatedInstanceView,
-  SiteView,
+  FederatedInstanceView, SiteView,
   api::{GetFederatedInstances, GetFederatedInstancesKind, UserSettingsBackup},
 };
 use diesel::{
-  BoolExpressionMethods,
-  ExpressionMethods,
-  JoinOnDsl,
-  OptionalExtension,
-  PgTextExpressionMethods,
-  QueryDsl,
-  SelectableHelper,
-  dsl::count_star,
+  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, OptionalExtension, PgTextExpressionMethods,
+  QueryDsl, SelectableHelper, dsl::count_star,
 };
 use diesel_async::RunQueryDsl;
 use i_love_jesus::SortDirection;
@@ -31,13 +24,8 @@ use lemmy_db_schema_file::{
   InstanceId,
   newtypes::LocalSiteId,
   schema::{
-    federation_allowlist,
-    federation_blocklist,
-    federation_queue_state,
-    instance,
-    local_site,
-    local_site_rate_limit,
-    site,
+    federation_allowlist, federation_blocklist, federation_queue_state, instance, local_site,
+    local_site_rate_limit, site,
   },
 };
 use lemmy_db_views_local_user::LocalUserView;

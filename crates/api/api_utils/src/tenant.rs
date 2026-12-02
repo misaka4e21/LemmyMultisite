@@ -1,10 +1,5 @@
 use actix_web::{
-  Error,
-  FromRequest,
-  HttpMessage,
-  HttpRequest,
-  dev::Payload,
-  error::ErrorInternalServerError,
+  Error, FromRequest, HttpMessage, HttpRequest, dev::Payload, error::ErrorInternalServerError,
 };
 use core::future::{Ready, ready};
 use lemmy_db_views_site::SiteView;

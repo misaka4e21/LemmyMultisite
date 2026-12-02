@@ -60,8 +60,7 @@ impl Crud for Post {
                 .select(person::origin_local_site_id)
                 .first::<Option<LocalSiteId>>(conn)
                 .await?;
-              creator_origin
-                .or(default_local_site_id(&mut conn.into()).await?)
+              creator_origin.or(default_local_site_id(&mut conn.into()).await?)
             }
           };
           if let Some(local_site_id) = local_site_id {

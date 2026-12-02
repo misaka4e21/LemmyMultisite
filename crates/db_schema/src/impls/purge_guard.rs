@@ -174,11 +174,7 @@ mod tests {
       pool,
       &CommunityInsertForm {
         origin_local_site_id: Some(first.local_site.id),
-        ..CommunityInsertForm::new(
-          first.instance.id,
-          community_name,
-          "key".into(),
-        )
+        ..CommunityInsertForm::new(first.instance.id, community_name, "key".into())
       },
     )
     .await?;

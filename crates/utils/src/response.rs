@@ -1,9 +1,6 @@
 use crate::error::{LemmyError, LemmyErrorType};
 use actix_web::{
-  HttpRequest,
-  HttpResponse,
-  dev::ServiceResponse,
-  middleware::ErrorHandlerResponse,
+  HttpRequest, HttpResponse, dev::ServiceResponse, middleware::ErrorHandlerResponse,
 };
 
 pub fn jsonify_plain_text_errors<BODY>(
@@ -53,15 +50,8 @@ mod tests {
   use super::*;
   use crate::error::{LemmyError, LemmyErrorType};
   use actix_web::{
-    App,
-    Error,
-    Handler,
-    Responder,
-    error::ErrorInternalServerError,
-    http::StatusCode,
-    middleware::ErrorHandlers,
-    test,
-    web,
+    App, Error, Handler, Responder, error::ErrorInternalServerError, http::StatusCode,
+    middleware::ErrorHandlers, test, web,
   };
   use pretty_assertions::assert_eq;
 

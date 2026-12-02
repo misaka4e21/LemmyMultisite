@@ -3,10 +3,7 @@
 
 use crate::rate_limit::{ActionType, BucketConfig, input::LemmyInput};
 use actix_extensible_rate_limit::backend::{
-  Backend,
-  Decision,
-  SimpleOutput,
-  memory::DEFAULT_GC_INTERVAL_SECONDS,
+  Backend, Decision, SimpleOutput, memory::DEFAULT_GC_INTERVAL_SECONDS,
 };
 use actix_web::rt::{task::JoinHandle, time::Instant};
 use dashmap::DashMap;

@@ -1,8 +1,6 @@
 use actix_web::web::{Data, Json, Query};
 use lemmy_api_utils::{
-  context::LemmyContext,
-  tenant::TenantContext,
-  utils::check_private_instance,
+  context::LemmyContext, tenant::TenantContext, utils::check_private_instance,
 };
 use lemmy_db_views_community::{CommunityView, api::ListCommunities, impls::CommunityQuery};
 use lemmy_db_views_local_user::LocalUserView;

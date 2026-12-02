@@ -9,10 +9,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   tenant::TenantContext,
   utils::{
-    get_url_blocklist,
-    is_admin,
-    local_site_rate_limit_to_rate_limit_config,
-    process_markdown_opt,
+    get_url_blocklist, is_admin, local_site_rate_limit_to_rate_limit_config, process_markdown_opt,
     slur_regex,
   },
 };
@@ -39,10 +36,7 @@ use lemmy_utils::{
   utils::{
     slurs::check_slurs_opt,
     validation::{
-      build_and_check_regex,
-      check_urls_are_valid,
-      is_valid_body_field,
-      site_name_length_check,
+      build_and_check_regex, check_urls_are_valid, is_valid_body_field, site_name_length_check,
       summary_length_check,
     },
   },
@@ -149,8 +143,8 @@ pub async fn edit_site(
     max_invites_per_user_allowed: data.max_invites_per_user_allowed,
   };
 
-  let update_local_site = LocalSite::update(&mut context.pool(), local_site.id, &local_site_form)
-    .await?;
+  let update_local_site =
+    LocalSite::update(&mut context.pool(), local_site.id, &local_site_form).await?;
 
   let local_site_rate_limit_form = LocalSiteRateLimitUpdateForm {
     message_max_requests: data.rate_limit_message_max_requests,

@@ -5,8 +5,7 @@ use diesel_async::RunQueryDsl;
 use lemmy_db_schema_file::{newtypes::LanguageId, schema::language};
 use lemmy_diesel_utils::connection::{DbPool, get_conn};
 use lemmy_utils::{
-  CacheLock,
-  build_cache,
+  CacheLock, build_cache,
   error::{LemmyErrorExt, LemmyErrorType, LemmyResult},
 };
 use std::sync::LazyLock;

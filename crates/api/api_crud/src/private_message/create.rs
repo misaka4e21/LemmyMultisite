@@ -7,11 +7,8 @@ use lemmy_api_utils::{
   send_activity::{ActivityChannel, SendActivityData},
   tenant::TenantContext,
   utils::{
-    check_local_user_banned_or_deleted,
-    check_private_messages_enabled,
-    get_url_blocklist,
-    process_markdown,
-    slur_regex,
+    check_local_user_banned_or_deleted, check_private_messages_enabled, get_url_blocklist,
+    process_markdown, slur_regex,
   },
 };
 use lemmy_db_schema::{

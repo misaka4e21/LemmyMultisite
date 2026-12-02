@@ -7,10 +7,7 @@ use lemmy_api_utils::{
   send_activity::{ActivityChannel, SendActivityData},
   tenant::TenantContext,
   utils::{
-    check_community_global_mod_action,
-    check_nsfw_allowed,
-    get_url_blocklist,
-    process_markdown_opt,
+    check_community_global_mod_action, check_nsfw_allowed, get_url_blocklist, process_markdown_opt,
     slur_regex,
   },
 };
@@ -84,13 +81,8 @@ pub async fn edit_community(
   if let Some(name) = &data.name
     && name != &old_community.name
   {
-    Community::check_name_available(
-      &mut context.pool(),
-      local_site.id,
-      name,
-      old_community.id,
-    )
-    .await?;
+    Community::check_name_available(&mut context.pool(), local_site.id, name, old_community.id)
+      .await?;
   }
 
   let community_id = data.community_id;

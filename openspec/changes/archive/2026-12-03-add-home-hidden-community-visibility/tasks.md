@@ -17,5 +17,5 @@
 
 ## 3. Integration verification
 
-- [ ] 3.1 Run the relevant Rust formatting, type checks, and community/post/comment/API test suites, and resolve any failures caused by the new enum variants.
+- [x] 3.1 Run the relevant Rust formatting, type checks, and community/post/comment/API test suites, and resolve any failures caused by the new enum variants.
 - [x] 3.2 Review all exhaustive `CommunityVisibility` matches and verify existing Public, Unlisted, Private, and local-only behavior remains unchanged.

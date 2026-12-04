@@ -167,9 +167,9 @@ pub enum CommunityVisibility {
   LocalOnlyPrivate,
   /// Users need to be approved by mods before they are able to browse or post.
   Private,
-  /// Publicly browseable, but excluded from All feeds.
+  /// Publicly browseable, but excluded from All and Local feeds.
   HomeHiddenPublic,
-  /// Only accepted followers can browse; posts are excluded from All feeds.
+  /// Only accepted followers can browse; posts are excluded from All and Local feeds.
   HomeHiddenFollowers,
 }
 

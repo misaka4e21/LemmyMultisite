@@ -269,7 +269,9 @@ impl CommentQuery<'_> {
     {
       query = query.filter(filter_unlisted_or_followed());
     }
-    if self.community_id.is_none() && listing_type == ListingType::All {
+    if self.community_id.is_none()
+      && (listing_type == ListingType::All || listing_type == ListingType::Local)
+    {
       query = query.filter(filter_not_home_hidden());
     }
 
@@ -1017,6 +1019,17 @@ mod tests {
         .iter()
         .any(|c| c.comment.id == data.comment_0.id)
     );
+    let local_comments = CommentQuery {
+      listing_type: Some(ListingType::Local),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(
+      !local_comments
+        .iter()
+        .any(|c| c.comment.id == data.comment_0.id)
+    );
 
     let community_comments = CommentQuery {
       community_id: Some(data.community.id),
@@ -1039,6 +1052,22 @@ mod tests {
       },
     )
     .await?;
+
+    for (listing_type, local_user) in [
+      (ListingType::All, None),
+      (ListingType::Local, None),
+      (ListingType::All, Some(&data.timmy.local_user)),
+      (ListingType::Local, Some(&data.timmy.local_user)),
+    ] {
+      let comments = CommentQuery {
+        listing_type: Some(listing_type),
+        local_user,
+        ..Default::default()
+      }
+      .list(pool, &data.site, &data.local_site)
+      .await?;
+      assert!(!comments.iter().any(|c| c.comment.id == data.comment_0.id));
+    }
 
     let non_follower_comments = CommentQuery {
       community_id: Some(data.community.id),
@@ -1085,6 +1114,29 @@ mod tests {
     .await?;
     assert!(
       follower_comments
+        .iter()
+        .any(|c| c.comment.id == data.comment_0.id)
+    );
+
+    for listing_type in [ListingType::All, ListingType::Local] {
+      let comments = CommentQuery {
+        listing_type: Some(listing_type),
+        local_user: Some(&data.holly.local_user),
+        ..Default::default()
+      }
+      .list(pool, &data.site, &data.local_site)
+      .await?;
+      assert!(!comments.iter().any(|c| c.comment.id == data.comment_0.id));
+    }
+    let subscribed_comments = CommentQuery {
+      listing_type: Some(ListingType::Subscribed),
+      local_user: Some(&data.holly.local_user),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(
+      subscribed_comments
         .iter()
         .any(|c| c.comment.id == data.comment_0.id)
     );

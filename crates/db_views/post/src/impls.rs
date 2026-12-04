@@ -596,7 +596,7 @@ impl PostQuery<'_> {
     }
     if self.community_id.is_none()
       && self.multi_community_id.is_none()
-      && listing_type == ListingType::All
+      && (listing_type == ListingType::All || listing_type == ListingType::Local)
     {
       query = query.filter(filter_not_home_hidden());
     }

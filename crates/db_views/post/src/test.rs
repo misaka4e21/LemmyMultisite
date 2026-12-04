@@ -1275,6 +1275,26 @@ async fn post_listings_hidden_community(data: &mut Data) -> LemmyResult<()> {
 async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()> {
   let pool = &data.pool();
   let pool = &mut pool.into();
+  let ordinary_community = Community::create(
+    pool,
+    &CommunityInsertForm::new(
+      data.instance.id,
+      "ordinary-home-test".to_string(),
+      "pubkey".to_string(),
+    ),
+  )
+  .await?;
+  ensure_community_site(pool, data.local_site.id, ordinary_community.id).await?;
+  let ordinary_post = Post::create(
+    pool,
+    &PostInsertForm::new(
+      "ordinary community post".to_string(),
+      data.tegan.person.id,
+      ordinary_community.id,
+    ),
+  )
+  .await?;
+  ensure_post_site(pool, data.local_site.id, ordinary_post.id).await?;
 
   Community::update(
     pool,
@@ -1293,6 +1313,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
   .list(pool, &data.site, &data.local_site)
   .await?;
   assert!(!all_posts.iter().any(|p| p.post.id == data.post.id));
+  assert!(all_posts.iter().any(|p| p.post.id == ordinary_post.id));
 
   let local_posts = PostQuery {
     listing_type: Some(ListingType::Local),
@@ -1300,7 +1321,8 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
   }
   .list(pool, &data.site, &data.local_site)
   .await?;
-  assert!(local_posts.iter().any(|p| p.post.id == data.post.id));
+  assert!(!local_posts.iter().any(|p| p.post.id == data.post.id));
+  assert!(local_posts.iter().any(|p| p.post.id == ordinary_post.id));
 
   let community_posts = PostQuery {
     community_id: Some(data.community.id),
@@ -1350,6 +1372,16 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
   )
   .await?;
 
+  for listing_type in [ListingType::All, ListingType::Local] {
+    let anonymous_posts = PostQuery {
+      listing_type: Some(listing_type),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(!anonymous_posts.iter().any(|p| p.post.id == data.post.id));
+  }
+
   assert!(
     PostView::read(pool, data.post.id, None, data.instance.id, false)
       .await
@@ -1397,6 +1429,24 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     ),
   )
   .await?;
+  for listing_type in [ListingType::All, ListingType::Local] {
+    let posts = PostQuery {
+      listing_type: Some(listing_type),
+      local_user: Some(&data.tegan.local_user),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(!posts.iter().any(|p| p.post.id == data.post.id));
+  }
+  let subscribed_posts = PostQuery {
+    listing_type: Some(ListingType::Subscribed),
+    local_user: Some(&data.tegan.local_user),
+    ..Default::default()
+  }
+  .list(pool, &data.site, &data.local_site)
+  .await?;
+  assert!(subscribed_posts.iter().any(|p| p.post.id == data.post.id));
   assert!(
     PostView::read(
       pool,

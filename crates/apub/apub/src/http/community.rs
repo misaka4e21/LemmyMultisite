@@ -44,6 +44,7 @@ pub(crate) struct CommunityIsFollowerQuery {
 pub(crate) async fn get_apub_community_http(
   info: Path<ActorPath>,
   context: Data<LemmyContext>,
+  request: HttpRequest,
 ) -> LemmyResult<HttpResponse> {
   let (name, domain) = info.split_name();
   let community: ApubCommunity = Community::read_from_name(
@@ -57,7 +58,7 @@ pub(crate) async fn get_apub_community_http(
   .ok_or(LemmyErrorType::NotFound)?
   .into();
 
-  check_community_fetchable(&community)?;
+  check_community_fetchable(&community, &request, &context).await?;
 
   community.http_response(&FEDERATION_CONTEXT, &context).await
 }
@@ -78,10 +79,10 @@ pub(crate) async fn get_apub_community_followers(
   )
   .await?
   .ok_or(LemmyErrorType::NotFound)?;
+  check_community_fetchable(&community, &request, &context).await?;
   if let Some(is_follower) = &query.is_follower {
     return check_is_follower(community, is_follower, context, request).await;
   }
-  check_community_fetchable(&community)?;
   let followers = ApubCommunityFollower::read_local(&community.into(), &context).await?;
   Ok(create_http_response(followers, &FEDERATION_CONTEXT)?)
 }
@@ -93,7 +94,7 @@ async fn check_is_follower(
   context: Data<LemmyContext>,
   request: HttpRequest,
 ) -> LemmyResult<HttpResponse> {
-  if !community.visibility.requires_follower_approval() {
+  if community.access_policy != "private" {
     return Ok(HttpResponse::BadRequest().body("must be a private community"));
   }
   // also check for http sig so that followers are not exposed publicly
@@ -145,6 +146,7 @@ pub(crate) async fn get_apub_community_outbox(
 pub(crate) async fn get_apub_community_moderators(
   info: Path<ActorPath>,
   context: Data<LemmyContext>,
+  request: HttpRequest,
 ) -> LemmyResult<HttpResponse> {
   let community: ApubCommunity = Community::read_from_name(
     &mut context.pool(),
@@ -156,7 +158,7 @@ pub(crate) async fn get_apub_community_moderators(
   .await?
   .ok_or(LemmyErrorType::NotFound)?
   .into();
-  check_community_fetchable(&community)?;
+  check_community_fetchable(&community, &request, &context).await?;
   let moderators = ApubCommunityModerators::read_local(&community, &context).await?;
   Ok(create_http_response(moderators, &FEDERATION_CONTEXT)?)
 }
@@ -230,6 +232,7 @@ pub(crate) struct CommunityTagPath {
 pub(crate) async fn get_apub_community_tag_http(
   info: Path<CommunityTagPath>,
   context: Data<LemmyContext>,
+  request: HttpRequest,
 ) -> LemmyResult<HttpResponse> {
   let community: ApubCommunity = Community::read_from_name(
     &mut context.pool(),
@@ -242,7 +245,7 @@ pub(crate) async fn get_apub_community_tag_http(
   .ok_or(LemmyErrorType::NotFound)?
   .into();
 
-  check_community_fetchable(&community)?;
+  check_community_fetchable(&community, &request, &context).await?;
 
   let tag = CommunityTag::read_for_community(&mut context.pool(), community.id)
     .await?
@@ -264,12 +267,13 @@ pub(crate) mod tests {
   use lemmy_apub_objects::protocol::group::Group;
   use lemmy_db_schema::{
     source::{
-      community::CommunityInsertForm,
+      community::{CommunityInsertForm, CommunityUpdateForm},
       person::{Person, PersonInsertForm},
       post::{Post, PostInsertForm},
     },
     test_data::TestData,
   };
+  use lemmy_db_schema_file::enums::CommunityVisibility;
   use lemmy_diesel_utils::traits::Crud;
   use serde::de::DeserializeOwned;
   use serial_test::serial;
@@ -319,11 +323,12 @@ pub(crate) mod tests {
     let query = ActorPath {
       name: "asd".to_string(),
     };
-    let res = get_apub_community_http(query.into(), context.clone()).await;
+    let res = get_apub_community_http(query.into(), context.clone(), request.clone()).await;
     assert!(res.is_err());
 
     // fetch valid community
-    let res = get_apub_community_http(path.clone().into(), context.clone()).await?;
+    let res =
+      get_apub_community_http(path.clone().into(), context.clone(), request.clone()).await?;
     assert_eq!(200, res.status());
     let res_group: Group = decode_response(res).await?;
     let community: ApubCommunity = community.into();
@@ -338,11 +343,98 @@ pub(crate) mod tests {
       get_apub_community_followers(path.clone().into(), query, context.clone(), request.clone())
         .await?;
     assert_eq!(200, res.status());
-    let res = get_apub_community_moderators(path.clone().into(), context.clone()).await?;
+    let res =
+      get_apub_community_moderators(path.clone().into(), context.clone(), request.clone()).await?;
     assert_eq!(200, res.status());
     let res = get_apub_community_outbox(path, context.clone(), request).await?;
     assert_eq!(200, res.status());
 
+    data.delete(&mut context.pool()).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn public_approval_is_advertised_without_changing_local_access() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let (context, data, community, _) = init(false, CommunityVisibility::Public, &base).await?;
+    let community = Community::update(
+      &mut context.pool(),
+      community.id,
+      &CommunityUpdateForm {
+        join_policy: Some("approval".into()),
+        directory_visible: Some(false),
+        ..Default::default()
+      },
+    )
+    .await?;
+    assert_eq!(community.access_policy, "public");
+    let group = ApubCommunity::from(community.clone())
+      .into_json(&context)
+      .await?;
+    let json = serde_json::to_value(&group)?;
+    assert_eq!(json["manuallyApprovesFollowers"], true);
+    assert_eq!(json["discoverable"], false);
+    assert_eq!(json["indexable"], true);
+    // Legacy Lemmy treats approval as private even when the local community is public.
+    assert_eq!(
+      lemmy_apub_objects::utils::functions::community_visibility(&group),
+      CommunityVisibility::Private
+    );
+    Community::delete(&mut context.pool(), community.id).await?;
+    data.delete(&mut context.pool()).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn login_required_community_rejects_anonymous_fetches() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let (context, data, community, path) = init(false, CommunityVisibility::Public, &base).await?;
+    let public = activitypub_federation::kinds::public();
+    let public_recipients = lemmy_apub_objects::utils::functions::generate_to(&community)?;
+    assert!(public_recipients.contains(&public));
+    lemmy_apub_objects::utils::functions::verify_visibility(
+      &public_recipients,
+      &[],
+      &community.clone().into(),
+    )?;
+    let community = Community::update(
+      &mut context.pool(),
+      community.id,
+      &CommunityUpdateForm {
+        require_login: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let recipients = lemmy_apub_objects::utils::functions::generate_to(&community)?;
+    assert!(!recipients.contains(&public));
+    assert!(recipients.contains(&Url::parse(&format!("{}/followers", community.ap_id))?));
+    lemmy_apub_objects::utils::functions::verify_visibility(
+      &recipients,
+      &[],
+      &community.clone().into(),
+    )?;
+    assert!(
+      lemmy_apub_objects::utils::functions::verify_visibility(
+        &public_recipients,
+        &[],
+        &community.into()
+      )
+      .is_err()
+    );
+    let request = TestRequest::default().to_http_request();
+    assert!(
+      get_apub_community_http(path.clone().into(), context.clone(), request.clone())
+        .await
+        .is_err()
+    );
+    assert!(
+      get_apub_community_outbox(path, context.clone(), request)
+        .await
+        .is_err()
+    );
     data.delete(&mut context.pool()).await?;
     Ok(())
   }
@@ -355,7 +447,8 @@ pub(crate) mod tests {
     let request = TestRequest::default().to_http_request();
 
     // should return tombstone
-    let res = get_apub_community_http(path.clone().into(), context.clone()).await?;
+    let res =
+      get_apub_community_http(path.clone().into(), context.clone(), request.clone()).await?;
     assert_eq!(410, res.status());
     let res_tombstone = decode_response::<Tombstone>(res).await;
     assert!(res_tombstone.is_ok());
@@ -368,7 +461,8 @@ pub(crate) mod tests {
       get_apub_community_followers(path.clone().into(), query, context.clone(), request.clone())
         .await;
     assert!(res.is_err());
-    let res = get_apub_community_moderators(path.clone().into(), context.clone()).await;
+    let res =
+      get_apub_community_moderators(path.clone().into(), context.clone(), request.clone()).await;
     assert!(res.is_err());
     let res = get_apub_community_outbox(path, context.clone(), request).await;
     assert!(res.is_err());
@@ -381,11 +475,11 @@ pub(crate) mod tests {
   #[serial]
   async fn test_get_local_only_community() -> LemmyResult<()> {
     let base = LemmyContext::init_test_context().await;
-    let (context, data, _, path) =
+    let (context, data, community, path) =
       init(false, CommunityVisibility::LocalOnlyPrivate, &base).await?;
     let request = TestRequest::default().to_http_request();
 
-    let res = get_apub_community_http(path.clone().into(), context.clone()).await;
+    let res = get_apub_community_http(path.clone().into(), context.clone(), request.clone()).await;
     assert!(res.is_err());
     let res =
       get_apub_community_featured(path.clone().into(), context.clone(), request.clone()).await;
@@ -395,8 +489,14 @@ pub(crate) mod tests {
       get_apub_community_followers(path.clone().into(), query, context.clone(), request.clone())
         .await;
     assert!(res.is_err());
-    let res = get_apub_community_moderators(path.clone().into(), context.clone()).await;
+    let res =
+      get_apub_community_moderators(path.clone().into(), context.clone(), request.clone()).await;
     assert!(res.is_err());
+    assert!(
+      crate::http::check_community_content_fetchable(&community, &request, &context)
+        .await
+        .is_err()
+    );
     let res = get_apub_community_outbox(path, context.clone(), request).await;
     assert!(res.is_err());
 

@@ -65,15 +65,150 @@ mod tests {
   use super::*;
   use actix_web::test::TestRequest;
   use chrono::{Days, Utc};
+  use lemmy_api_utils::send_activity::SendActivityData;
+  use lemmy_apub_activities::match_outgoing_activities;
   use lemmy_db_schema::{
     source::{
-      community::CommunityInsertForm,
+      activity::SentActivity,
+      community::{CommunityInsertForm, CommunityUpdateForm},
+      person::{Person, PersonActions, PersonFollowerForm, PersonInsertForm},
       post::{PostInsertForm, PostUpdateForm},
     },
     test_data::TestData,
+    traits::Followable,
   };
   use lemmy_diesel_utils::traits::Crud;
   use serial_test::serial;
+
+  #[tokio::test]
+  #[serial]
+  async fn old_public_activity_is_hidden_after_login_becomes_required() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let data = TestData::create(&mut base.pool()).await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let community = Community::create(
+      &mut context.pool(),
+      &CommunityInsertForm {
+        local: Some(true),
+        origin_local_site_id: Some(data.local_site.id),
+        ..CommunityInsertForm::new(
+          data.instance.id,
+          "activity_transition".into(),
+          "pubkey".into(),
+        )
+      },
+    )
+    .await?;
+    let post = Post::create(
+      &mut context.pool(),
+      &PostInsertForm {
+        origin_local_site_id: Some(data.local_site.id),
+        ..PostInsertForm::new("transition".into(), data.person.id, community.id)
+      },
+    )
+    .await?;
+    match_outgoing_activities(SendActivityData::CreatePost(post), &context).await?;
+    let queued = SentActivity::list_for_site(&mut context.pool(), data.local_site.id).await?;
+    let create = queued
+      .iter()
+      .find(|a| a.data.get("type").and_then(|v| v.as_str()) == Some("Create"))
+      .ok_or(LemmyErrorType::NotFound)?;
+    let id = create
+      .ap_id
+      .inner()
+      .path_segments()
+      .and_then(|mut segments| segments.next_back())
+      .ok_or(LemmyErrorType::NotFound)?
+      .to_string();
+    let path = || {
+      web::Path::from(super::super::ActivityQuery {
+        type_: "create".into(),
+        id: id.clone(),
+      })
+    };
+    assert_eq!(
+      super::super::get_activity(path(), context.clone())
+        .await?
+        .status(),
+      200
+    );
+    Community::update(
+      &mut context.pool(),
+      community.id,
+      &CommunityUpdateForm {
+        require_login: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    assert_eq!(
+      super::super::get_activity(path(), context.clone())
+        .await?
+        .status(),
+      403
+    );
+    Community::delete(&mut context.pool(), community.id).await?;
+    data.delete(&mut context.pool()).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn login_required_post_is_not_sent_to_author_followers() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let data = TestData::create(&mut base.pool()).await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let community = Community::create(
+      &mut context.pool(),
+      &CommunityInsertForm {
+        local: Some(true),
+        require_login: Some(true),
+        origin_local_site_id: Some(data.local_site.id),
+        ..CommunityInsertForm::new(data.instance.id, "restricted_send".into(), "pubkey".into())
+      },
+    )
+    .await?;
+    let follower = Person::create(
+      &mut context.pool(),
+      &PersonInsertForm {
+        local: Some(false),
+        ..PersonInsertForm::test_form(data.instance.id, "author_follower")
+      },
+    )
+    .await?;
+    PersonActions::follow(
+      &mut context.pool(),
+      &PersonFollowerForm::new(data.person.id, follower.id, false),
+    )
+    .await?;
+    let post = Post::create(
+      &mut context.pool(),
+      &PostInsertForm {
+        origin_local_site_id: Some(data.local_site.id),
+        ..PostInsertForm::new("restricted".into(), data.person.id, community.id)
+      },
+    )
+    .await?;
+
+    match_outgoing_activities(SendActivityData::CreatePost(post), &context).await?;
+    let queued = SentActivity::list_for_site(&mut context.pool(), data.local_site.id).await?;
+    assert!(!queued.is_empty());
+    assert!(queued.iter().all(|activity| activity.sensitive));
+    assert!(queued.iter().all(|activity| {
+      !activity
+        .send_inboxes
+        .contains(&Some(follower.inbox_url.clone()))
+    }));
+    assert!(
+      queued
+        .iter()
+        .any(|activity| activity.send_community_followers_of == Some(community.id))
+    );
+
+    Community::delete(&mut context.pool(), community.id).await?;
+    data.delete(&mut context.pool()).await?;
+    Ok(())
+  }
 
   #[tokio::test]
   #[serial]

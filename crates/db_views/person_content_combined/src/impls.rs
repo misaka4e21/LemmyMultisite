@@ -17,7 +17,6 @@ use lemmy_db_schema::{
 };
 use lemmy_db_schema_file::{
   InstanceId, PersonId,
-  enums::CommunityVisibility,
   joins::{
     creator_community_actions_join, creator_community_instance_actions_join,
     creator_home_instance_actions_join, creator_local_instance_actions_join,
@@ -145,7 +144,7 @@ impl PersonContentCombinedQuery {
     // Local-only private communities are visible to logged-in local users, not anonymous
     // requests (person content API and user RSS both call this with no local user).
     if my_local_user.is_none() {
-      query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
+      query = query.filter(community::require_login.eq(false));
     }
 
     if let Some(type_) = self.type_ {

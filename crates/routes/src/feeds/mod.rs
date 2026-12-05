@@ -275,7 +275,7 @@ async fn get_feed_community(
   .await?
   .ok_or(ErrorBadRequest("not_found"))?;
 
-  if !community.visibility.can_view_without_login() {
+  if !community.can_view_without_login() {
     return Err(ErrorBadRequest("not_found"));
   }
 

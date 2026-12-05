@@ -23,7 +23,7 @@ use lemmy_db_schema::{
   },
   traits::Followable,
 };
-use lemmy_db_schema_file::enums::{CommunityFollowerState, CommunityVisibility};
+use lemmy_db_schema_file::enums::CommunityFollowerState;
 use lemmy_db_views_community_moderator::{CommunityModeratorView, CommunityPersonBanView};
 use lemmy_utils::error::{LemmyError, LemmyErrorType, LemmyResult, UntranslatedError};
 use url::Url;
@@ -75,7 +75,6 @@ impl Activity for Follow {
   }
 
   async fn receive(self, context: &Data<LemmyContext>) -> LemmyResult<()> {
-    use CommunityVisibility::*;
     let actor = self.actor.dereference(context).await?;
     let object = self.object.dereference(context).await?;
 
@@ -90,7 +89,9 @@ impl Activity for Follow {
 
     // Handle remote community following a local community
     if let (Right(community), Right(Left(follower))) = (&actor, &object)
-      && (community.visibility == Public || community.visibility == Unlisted)
+      && community.access_policy != "private"
+      && follower.can_federate()
+      && follower.join_policy == "open"
     {
       check_community_deleted_removed(community)?;
       CommunityCommunityFollow::follow(&mut context.pool(), community.id, follower.id).await?;
@@ -112,7 +113,17 @@ impl Activity for Follow {
       Right(Left(c)) => {
         check_community_deleted_removed(&c)?;
         CommunityPersonBanView::check(&mut context.pool(), person.id, c.id).await?;
-        if c.visibility.requires_follower_approval() {
+        if !c.can_federate() {
+          return Err(LemmyErrorType::NotFound.into());
+        }
+        if CommunityActions::is_accepted_follower(&mut context.pool(), c.id, person.id).await? {
+          AcceptFollow::send(self, context).await?;
+          return Ok(());
+        }
+        if c.join_policy == "closed" {
+          return Err(LemmyErrorType::NotFound.into());
+        }
+        if c.access_policy == "private" {
           let instance = Instance::read(&mut context.pool(), person.instance_id).await?;
           if [Some("kbin"), Some("mbin")].contains(&instance.software.as_deref()) {
             // TODO: change this to a minimum version check once private communities are supported
@@ -122,9 +133,9 @@ impl Activity for Follow {
           }
         }
 
-        let follow_state = match c.visibility {
-          Public | Unlisted => CommunityFollowerState::Accepted,
-          Private => {
+        let follow_state = match c.join_policy.as_str() {
+          "open" => CommunityFollowerState::Accepted,
+          "approval" => {
             // Auto-accept follow requests from mods (e.g. when a mod unfollows and refollows)
             if CommunityModeratorView::check_is_community_moderator(
               &mut context.pool(),
@@ -139,8 +150,7 @@ impl Activity for Follow {
               CommunityFollowerState::ApprovalRequired
             }
           }
-          // Dont allow following local-only community via federation.
-          LocalOnlyPrivate | LocalOnlyPublic | HomeHiddenPublic | HomeHiddenFollowers => {
+          _ => {
             return Err(LemmyErrorType::NotFound.into());
           }
         };
@@ -148,8 +158,9 @@ impl Activity for Follow {
           follow_activity_id: Some(self.id.clone().into()),
           ..CommunityFollowerForm::new(c.id, person.id, follow_state)
         };
-        CommunityActions::follow(&mut context.pool(), &form).await?;
-        if follow_state == CommunityFollowerState::Accepted {
+        let actions =
+          CommunityActions::follow_preserving_accepted(&mut context.pool(), &form).await?;
+        if actions.follow_state == Some(CommunityFollowerState::Accepted) {
           AcceptFollow::send(self, context).await?;
         }
       }
@@ -164,6 +175,147 @@ impl Activity for Follow {
         AcceptFollow::send(self, context).await?;
       }
     }
+    Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::match_outgoing_activities;
+  use either::Either;
+  use lemmy_api_utils::send_activity::SendActivityData;
+  use lemmy_db_schema::{
+    source::{
+      activity::SentActivity,
+      community::{Community, CommunityInsertForm, CommunityUpdateForm},
+      person::{Person, PersonInsertForm},
+    },
+    test_data::TestData,
+  };
+  use lemmy_diesel_utils::{connection::build_db_pool_for_tests, traits::Crud};
+  use serial_test::serial;
+
+  #[tokio::test]
+  #[serial]
+  async fn remote_join_policy_matrix() -> LemmyResult<()> {
+    let pool = build_db_pool_for_tests();
+    let mut db = (&pool).into();
+    let data = TestData::create(&mut db).await?;
+    let remote = TestData::create(&mut db).await?;
+    let base = LemmyContext::init_test_context().await;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let community = Community::create(
+      &mut db,
+      &CommunityInsertForm {
+        local: Some(true),
+        origin_local_site_id: Some(data.local_site.id),
+        ..CommunityInsertForm::new(data.instance.id, "remote_join_matrix".into(), "key".into())
+      },
+    )
+    .await?;
+    for (index, policy, expected) in [
+      ("open", "open", Some(CommunityFollowerState::Accepted)),
+      (
+        "approval",
+        "approval",
+        Some(CommunityFollowerState::ApprovalRequired),
+      ),
+      ("closed", "closed", None),
+    ] {
+      let person = Person::create(
+        &mut db,
+        &PersonInsertForm {
+          local: Some(false),
+          origin_local_site_id: None,
+          ..PersonInsertForm::test_form(remote.instance.id, index)
+        },
+      )
+      .await?;
+      let community = Community::update(
+        &mut db,
+        community.id,
+        &CommunityUpdateForm {
+          join_policy: Some(policy.into()),
+          ..Default::default()
+        },
+      )
+      .await?;
+      let follow = Follow::new(
+        &person.clone().into(),
+        &Either::Left(community.clone().into()),
+        &context,
+      )?;
+      let result = follow.receive(&context).await;
+      match expected {
+        Some(state) => {
+          result?;
+          assert_eq!(
+            CommunityActions::read(&mut db, community.id, person.id)
+              .await?
+              .follow_state,
+            Some(state)
+          );
+        }
+        None => assert!(result.is_err()),
+      }
+    }
+    let local_only_person = Person::create(
+      &mut db,
+      &PersonInsertForm {
+        local: Some(false),
+        origin_local_site_id: None,
+        ..PersonInsertForm::test_form(remote.instance.id, "local_only_follower")
+      },
+    )
+    .await?;
+    let community = Community::update(
+      &mut db,
+      community.id,
+      &CommunityUpdateForm {
+        federated: Some(false),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let follow = Follow::new(
+      &local_only_person.into(),
+      &Either::Left(community.clone().into()),
+      &context,
+    )?;
+    assert!(follow.receive(&context).await.is_err());
+    match_outgoing_activities(
+      SendActivityData::CommunityFederationTransition(data.person.clone(), community.clone(), true),
+      &context,
+    )
+    .await?;
+    let queued = SentActivity::list_for_site(&mut db, data.local_site.id).await?;
+    assert!(queued.iter().any(|activity| {
+      activity
+        .data
+        .get("object")
+        .and_then(|o| o.get("type"))
+        .and_then(|t| t.as_str())
+        == Some("Delete")
+    }));
+    match_outgoing_activities(
+      SendActivityData::CommunityFederationTransition(
+        data.person.clone(),
+        community.clone(),
+        false,
+      ),
+      &context,
+    )
+    .await?;
+    let queued = SentActivity::list_for_site(&mut db, data.local_site.id).await?;
+    assert!(
+      queued
+        .iter()
+        .any(|activity| activity.data.to_string().contains("\"type\":\"Undo\""))
+    );
+    Community::delete(&mut db, community.id).await?;
+    remote.delete(&mut db).await?;
+    data.delete(&mut db).await?;
     Ok(())
   }
 }

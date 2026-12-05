@@ -1,0 +1,1145 @@
+diff --git a/generate_translations.js b/generate_translations.js
+index 7ddd4ec..cb715f3 100644
+--- a/generate_translations.js
++++ b/generate_translations.js
+@@ -1,5 +1,6 @@
+ const fs = require("fs");
+ const lemmyjsclient = require("lemmy-js-client");
++const localTranslations = require("./local-translations.json");
+ 
+ const translationDir = "lemmy-translations/frontend/";
+ const outDir = "src/shared/translations/";
+@@ -11,6 +12,7 @@ fs.readdir(translationDir, (_err, files) => {
+       const json = JSON.parse(
+         fs.readFileSync(translationDir + filename, "utf8"),
+       );
++      Object.assign(json, localTranslations[lang] ?? {});
+       let data = `export const ${lang} = {\n  translation: {`;
+       for (const key in json) {
+         if (key in json) {
+@@ -41,7 +43,10 @@ fs.readFile(`${translationDir}${baseLanguage}.json`, "utf8", (_, fileStr) => {
+   const optionRegex = /\{\{(.+?)\}\}/g;
+   const optionMap = new Map();
+ 
+-  const entries = Object.entries(JSON.parse(fileStr));
++  const entries = Object.entries({
++    ...JSON.parse(fileStr),
++    ...localTranslations[baseLanguage],
++  });
+   for (const [key, val] of entries) {
+     const options = [];
+     for (
+diff --git a/local-translations.json b/local-translations.json
+new file mode 100644
+index 0000000..a96c6ab
+--- /dev/null
++++ b/local-translations.json
+@@ -0,0 +1,83 @@
++{
++  "en": {
++    "community_join_policy": "Joining",
++    "community_join_open": "Open",
++    "community_join_approval": "Approval required",
++    "community_join_closed": "Self-service closed",
++    "community_allow_federation": "Allow federation",
++    "community_require_login": "Require login to browse",
++    "community_directory_visible": "Show in community directories",
++    "community_hide_all_aggregate_feeds": "Hide from All and Local feeds for everyone",
++    "community_invitation_preference": "Community invitations",
++    "community_invitation_allow_additions": "Allow invitations and direct additions",
++    "community_invitation_only": "Allow invitations only",
++    "community_invitation_reject_all": "Reject invitations and direct additions",
++    "invalid_community_policy": "Invalid or incompatible community policy",
++    "community_invitations": "Community invitations",
++    "community_invitations_empty": "No pending invitations",
++    "community_invite_member": "Invite a member",
++    "community_invite_username": "Username",
++    "community_invitation_direct_add": "Add directly if the user allows it",
++    "community_invite_submit": "Send",
++    "community_invitation_sent": "Invitation or addition completed",
++    "community_invitation_failed": "Unable to process the invitation",
++    "community_invitation_accept": "Accept",
++    "community_invitation_decline": "Decline",
++    "community_federation_login_warning": "When federation and required login are enabled, content is sent only to accepted followers. Remote non-followers may be unable to browse it.",
++    "community_invitation_remote_issuer": "Remote community moderator"
++  },
++  "zh": {
++    "community_join_policy": "加入方式",
++    "community_join_open": "自由加入",
++    "community_join_approval": "需要审批",
++    "community_join_closed": "禁止自主加入",
++    "community_allow_federation": "允许联邦",
++    "community_require_login": "浏览需要登录",
++    "community_directory_visible": "在社群列表中显示",
++    "community_hide_all_aggregate_feeds": "对所有人在全部和本地信息流中隐藏",
++    "community_invitation_preference": "社群邀请",
++    "community_invitation_allow_additions": "允许邀请和直接添加",
++    "community_invitation_only": "仅允许邀请",
++    "community_invitation_reject_all": "拒绝邀请和直接添加",
++    "invalid_community_policy": "社群策略无效或不兼容",
++    "community_invitations": "社群邀请",
++    "community_invitations_empty": "没有待处理的邀请",
++    "community_invite_member": "邀请成员",
++    "community_invite_username": "用户名",
++    "community_invitation_direct_add": "用户允许时直接添加",
++    "community_invite_submit": "发送",
++    "community_invitation_sent": "邀请或添加已完成",
++    "community_invitation_failed": "无法处理邀请",
++    "community_invitation_accept": "接受",
++    "community_invitation_decline": "拒绝",
++    "community_federation_login_warning": "启用联邦且要求登录时，内容仅发送给已接受的关注者；远端未关注者可能无法浏览。",
++    "community_invitation_remote_issuer": "远端社群管理者"
++  },
++  "zh_Hant": {
++    "community_join_policy": "加入方式",
++    "community_join_open": "自由加入",
++    "community_join_approval": "需要審核",
++    "community_join_closed": "禁止自主加入",
++    "community_allow_federation": "允許聯邦",
++    "community_require_login": "瀏覽需要登入",
++    "community_directory_visible": "在社群列表中顯示",
++    "community_hide_all_aggregate_feeds": "對所有人在全部和本地動態中隱藏",
++    "community_invitation_preference": "社群邀請",
++    "community_invitation_allow_additions": "允許邀請及直接加入",
++    "community_invitation_only": "僅允許邀請",
++    "community_invitation_reject_all": "拒絕邀請及直接加入",
++    "invalid_community_policy": "社群政策無效或不相容",
++    "community_invitations": "社群邀請",
++    "community_invitations_empty": "沒有待處理的邀請",
++    "community_invite_member": "邀請成員",
++    "community_invite_username": "使用者名稱",
++    "community_invitation_direct_add": "使用者允許時直接加入",
++    "community_invite_submit": "傳送",
++    "community_invitation_sent": "邀請或加入已完成",
++    "community_invitation_failed": "無法處理邀請",
++    "community_invitation_accept": "接受",
++    "community_invitation_decline": "拒絕",
++    "community_federation_login_warning": "啟用聯邦且要求登入時，內容僅傳送給已接受的追蹤者；遠端未追蹤者可能無法瀏覽。",
++    "community_invitation_remote_issuer": "遠端社群管理者"
++  }
++}
+diff --git a/src/shared/components/app/navbar.tsx b/src/shared/components/app/navbar.tsx
+index c9a579b..9ca74ff 100644
+--- a/src/shared/components/app/navbar.tsx
++++ b/src/shared/components/app/navbar.tsx
+@@ -33,6 +33,7 @@ interface NavbarState {
+   unreadReportCount: number;
+   unreadApplicationCount: number;
+   unreadPendingFollowsCount: number;
++  communityInvitationCount: number;
+ }
+ 
+ @tippyMixin
+@@ -43,12 +44,14 @@ export class Navbar extends Component<NavbarProps, NavbarState> {
+   unreadReportCountSubscription: Subscription;
+   unreadApplicationCountSubscription: Subscription;
+   unreadPendingFollowsSubscription: Subscription;
++  communityInvitationSubscription: Subscription;
+ 
+   state: NavbarState = {
+     unreadNotifsCount: 0,
+     unreadReportCount: 0,
+     unreadApplicationCount: 0,
+     unreadPendingFollowsCount: 0,
++    communityInvitationCount: 0,
+   };
+ 
+   componentWillMount() {
+@@ -60,6 +63,11 @@ export class Navbar extends Component<NavbarProps, NavbarState> {
+         UnreadCounterService.Instance.notificationCount.subscribe(
+           unreadNotifsCount => this.setState({ unreadNotifsCount }),
+         );
++      this.communityInvitationSubscription =
++        UnreadCounterService.Instance.communityInvitationCount.subscribe(
++          communityInvitationCount =>
++            this.setState({ communityInvitationCount }),
++        );
+       this.unreadReportCountSubscription =
+         UnreadCounterService.Instance.unreadReportCount.subscribe(
+           unreadReportCount => this.setState({ unreadReportCount }),
+@@ -94,6 +102,7 @@ export class Navbar extends Component<NavbarProps, NavbarState> {
+     document.removeEventListener("mouseup", this.outsideMenuClickHandler);
+     this.unreadNotifsCountSubscription.unsubscribe();
+     this.unreadReportCountSubscription.unsubscribe();
++    this.communityInvitationSubscription.unsubscribe();
+     if (moderatesSomething(this.props.myUserInfo)) {
+       this.unreadApplicationCountSubscription.unsubscribe();
+     }
+@@ -148,6 +157,21 @@ export class Navbar extends Component<NavbarProps, NavbarState> {
+                   )}
+                 </NavLink>
+               </li>
++              {this.state.communityInvitationCount > 0 && (
++                <li className="nav-item nav-item-icon">
++                  <NavLink
++                    to="/community_invitations"
++                    className="p-1 nav-link border-0"
++                    title={I18NextService.i18n.t("community_invitations")}
++                    onMouseUp={() => handleCollapseClick(this)}
++                  >
++                    <Icon icon="bell" />
++                    <span className="mx-1 badge rounded-pill text-bg-danger">
++                      {numToSI(this.state.communityInvitationCount)}
++                    </span>
++                  </NavLink>
++                </li>
++              )}
+               {this.state.unreadReportCount > 0 &&
+                 moderatesSomething(this.props.myUserInfo) && (
+                   <li className="nav-item nav-item-icon">
+@@ -291,6 +315,21 @@ export class Navbar extends Component<NavbarProps, NavbarState> {
+                       )}
+                     </NavLink>
+                   </li>
++                  {this.state.communityInvitationCount > 0 && (
++                    <li className="nav-item">
++                      <NavLink
++                        to="/community_invitations"
++                        className="nav-link"
++                        title={I18NextService.i18n.t("community_invitations")}
++                        onMouseUp={() => handleCollapseClick(this)}
++                      >
++                        <Icon icon="bell" />
++                        <span className="mx-1 badge rounded-pill text-bg-danger">
++                          {numToSI(this.state.communityInvitationCount)}
++                        </span>
++                      </NavLink>
++                    </li>
++                  )}
+                   {moderatesSomething(this.props.myUserInfo) &&
+                     this.state.unreadReportCount > 0 && (
+                       <li id="navModeration" className="nav-item">
+@@ -397,6 +436,12 @@ export class Navbar extends Component<NavbarProps, NavbarState> {
+                           icon="settings"
+                           label="settings"
+                         />
++                        <MyNavLink
++                          onClick={() => handleCollapseClick(this)}
++                          to="/community_invitations"
++                          icon="bell"
++                          label="community_invitations"
++                        />
+                         {moderatesSomething(this.props.myUserInfo) && (
+                           <MyNavLink
+                             onClick={() => handleCollapseClick(this)}
+diff --git a/src/shared/components/common/subscribe-button.tsx b/src/shared/components/common/subscribe-button.tsx
+index 54a1364..d492436 100644
+--- a/src/shared/components/common/subscribe-button.tsx
++++ b/src/shared/components/common/subscribe-button.tsx
+@@ -17,6 +17,7 @@ interface SubscribeButtonProps {
+   loading?: boolean;
+   isLink?: boolean;
+   showRemoteFetch: boolean;
++  joiningClosed?: boolean;
+ }
+ 
+ export function SubscribeButton({
+@@ -27,6 +28,7 @@ export function SubscribeButton({
+   loading = false,
+   isLink = false,
+   showRemoteFetch,
++  joiningClosed = false,
+ }: SubscribeButtonProps) {
+   const buttonClass = classNames("btn", {
+     "btn-link p-0": isLink,
+@@ -34,6 +36,14 @@ export function SubscribeButton({
+       !isLink,
+   });
+ 
++  if (joiningClosed && !followState) {
++    return (
++      <button type="button" className={buttonClass} disabled>
++        {I18NextService.i18n.t("community_join_closed")}
++      </button>
++    );
++  }
++
+   if (showRemoteFetch) {
+     return (
+       <>
+diff --git a/src/shared/components/community/communities.tsx b/src/shared/components/community/communities.tsx
+index 17dbe4c..aeb6484 100644
+--- a/src/shared/components/community/communities.tsx
++++ b/src/shared/components/community/communities.tsx
+@@ -1,3 +1,4 @@
++import { communityPolicy } from "./community-policy";
+ import { editCommunity, setIsoData, showLocal, WithHead } from "@utils/app";
+ import {
+   getQueryParams,
+@@ -190,7 +191,7 @@ export class Communities extends Component<
+                   <ResponsiveTableRowHeader title={"community_visibility"} />
+                   <div className={countCols}>
+                     {I18NextService.i18n.t(
+-                      `community_visibility_${cv.community.visibility}`,
++                      `community_visibility_${communityPolicy(cv.community).access_policy}`,
+                     )}
+                   </div>
+                   <ResponsiveTableRowHeader title={"users"} />
+@@ -205,6 +206,9 @@ export class Communities extends Component<
+                   </div>
+                   <div className={countCols}>
+                     <SubscribeButton
++                      joiningClosed={
++                        communityPolicy(cv.community).join_policy === "closed"
++                      }
+                       followState={cv.community_actions?.follow_state}
+                       apId={cv.community.ap_id}
+                       onFollow={() => handleFollow(this, cv.community.id, true)}
+diff --git a/src/shared/components/community/community-form.tsx b/src/shared/components/community/community-form.tsx
+index 994bca8..fffcee8 100644
+--- a/src/shared/components/community/community-form.tsx
++++ b/src/shared/components/community/community-form.tsx
+@@ -3,7 +3,6 @@ import { Component, FormEvent } from "inferno";
+ import { Prompt } from "inferno-router";
+ import {
+   CommunityView,
+-  CommunityVisibility,
+   CreateCommunity,
+   EditCommunity,
+   Language,
+@@ -19,7 +18,12 @@ import { MarkdownTextArea } from "../common/markdown-textarea";
+ import { tippyMixin } from "../mixins/tippy-mixin";
+ import { validActorRegexPattern } from "@utils/config";
+ import { userNotLoggedInOrBanned } from "@utils/app";
+-import { CommunityVisibilityDropdown } from "@components/common/community-visibility-dropdown";
++import {
++  CommunityPolicy,
++  communityPolicy,
++  communityPolicyWarnings,
++  validCommunityPolicy,
++} from "./community-policy";
+ import { VoteSettingsDropdown } from "@components/common/vote-settings-dropdown";
+ import { Separator } from "@components/common/separators";
+ 
+@@ -50,7 +54,7 @@ interface CommunityFormState {
+     nsfw?: boolean;
+     posting_restricted_to_mods?: boolean;
+     discussion_languages?: number[];
+-    visibility?: CommunityVisibility;
++    policy: CommunityPolicy;
+     post_upvotes?: VoteSettings;
+     post_downvotes?: VoteSettings;
+     comment_upvotes?: VoteSettings;
+@@ -84,13 +88,14 @@ export class CommunityForm extends Component<
+           banner: cv.community.banner,
+           posting_restricted_to_mods: cv.community.posting_restricted_to_mods,
+           discussion_languages: this.props.communityLanguages,
+-          visibility: cv.community.visibility,
++          policy: communityPolicy(cv.community),
+           post_upvotes: cv.community.post_upvotes,
+           post_downvotes: cv.community.post_downvotes,
+           comment_upvotes: cv.community.comment_upvotes,
+           comment_downvotes: cv.community.comment_downvotes,
+         }
+       : {
++          policy: communityPolicy(),
+           // Use the site defaults when creating a new community
+           post_upvotes: this.props.localSite?.default_post_upvotes,
+           post_downvotes: this.props.localSite?.default_post_downvotes,
+@@ -254,7 +259,7 @@ export class CommunityForm extends Component<
+             {I18NextService.i18n.t("sidebar")}
+           </label>
+           <div className="col-12 col-sm-10">
+-            {cv?.community.visibility === "private" && (
++            {this.state.form.policy.access_policy === "private" && (
+               <div className="alert alert-warning text-bg-warning" role="alert">
+                 <div className="card-text">
+                   {I18NextService.i18n.t("private_community_sidebar_warning")}
+@@ -294,20 +299,115 @@ export class CommunityForm extends Component<
+           </div>
+         )}
+         <div className="mb-3 row align-items-center">
+-          <legend className="col-form-label col-sm-3">
++          <label
++            className="col-form-label col-sm-3"
++            htmlFor="community-access-policy"
++          >
+             {I18NextService.i18n.t("community_visibility")}
+-          </legend>
++          </label>
++          <div className="col-sm-9">
++            <select
++              id="community-access-policy"
++              className="form-select"
++              value={this.state.form.policy.access_policy}
++              onChange={e => {
++                const access = e.currentTarget
++                  .value as CommunityPolicy["access_policy"];
++                this.setState(s => {
++                  s.form.policy.access_policy = access;
++                  if (
++                    access === "private" &&
++                    s.form.policy.join_policy === "open"
++                  ) {
++                    s.form.policy.join_policy = "approval";
++                  }
++                  return s;
++                });
++              }}
++            >
++              <option value="public">
++                {I18NextService.i18n.t("community_visibility_public")}
++              </option>
++              <option value="unlisted">
++                {I18NextService.i18n.t("community_visibility_unlisted")}
++              </option>
++              <option value="private">
++                {I18NextService.i18n.t("community_visibility_private")}
++              </option>
++            </select>
++          </div>
++        </div>
++        <div className="mb-3 row align-items-center">
++          <label
++            className="col-form-label col-sm-3"
++            htmlFor="community-join-policy"
++          >
++            {I18NextService.i18n.t("community_join_policy")}
++          </label>
+           <div className="col-sm-9">
+-            <CommunityVisibilityDropdown
+-              currentOption={
+-                this.state.form.visibility ??
+-                cv?.community.visibility ??
+-                "public"
++            <select
++              id="community-join-policy"
++              className="form-select"
++              value={this.state.form.policy.join_policy}
++              onChange={e =>
++                this.setState(
++                  s => (
++                    (s.form.policy.join_policy = e.currentTarget
++                      .value as CommunityPolicy["join_policy"]),
++                    s
++                  ),
++                )
+               }
+-              onSelect={val => handleCommunityVisibilityChange(this, val)}
+-            />
++            >
++              {this.state.form.policy.access_policy !== "private" && (
++                <option value="open">
++                  {I18NextService.i18n.t("community_join_open")}
++                </option>
++              )}
++              <option value="approval">
++                {I18NextService.i18n.t("community_join_approval")}
++              </option>
++              <option value="closed">
++                {I18NextService.i18n.t("community_join_closed")}
++              </option>
++            </select>
+           </div>
+         </div>
++        {(
++          [
++            ["federated", "community_allow_federation"],
++            ["require_login", "community_require_login"],
++            ["directory_visible", "community_directory_visible"],
++            ["hide_from_aggregate_feeds", "community_hide_all_aggregate_feeds"],
++          ] as const
++        ).map(([field, label]) => (
++          <div className="mb-3 row" key={field}>
++            <label
++              className="col-form-label col-sm-3"
++              htmlFor={`community-policy-${field}`}
++            >
++              {I18NextService.i18n.t(label)}
++            </label>
++            <div className="col-sm-9 form-check">
++              <input
++                id={`community-policy-${field}`}
++                className="form-check-input"
++                type="checkbox"
++                checked={this.state.form.policy[field]}
++                onChange={e =>
++                  this.setState(
++                    s => ((s.form.policy[field] = e.currentTarget.checked), s),
++                  )
++                }
++              />
++            </div>
++          </div>
++        ))}
++        {communityPolicyWarnings(this.state.form.policy).map(key => (
++          <div className="alert alert-warning" role="alert" key={key}>
++            {I18NextService.i18n.t(key)}
++          </div>
++        ))}
+         <div className="mb-3 row">
+           <label
+             className="col-form-label col-6 pt-0"
+@@ -421,6 +521,9 @@ function handleCommunitySubmit(
+   event.preventDefault();
+   i.setState({ submitted: true });
+   const cForm = i.state.form;
++  if (!validCommunityPolicy(cForm.policy)) {
++    return;
++  }
+ 
+   const cv = i.props.communityView;
+ 
+@@ -434,12 +537,12 @@ function handleCommunitySubmit(
+       nsfw: cForm.nsfw,
+       posting_restricted_to_mods: cForm.posting_restricted_to_mods,
+       discussion_languages: cForm.discussion_languages,
+-      visibility: cForm.visibility,
++      policy: cForm.policy,
+       post_upvotes: cForm.post_upvotes,
+       post_downvotes: cForm.post_downvotes,
+       comment_upvotes: cForm.comment_upvotes,
+       comment_downvotes: cForm.comment_downvotes,
+-    });
++    } as EditCommunity & { policy: CommunityPolicy });
+   } else {
+     if (cForm.name) {
+       i.props.onCreate?.({
+@@ -450,12 +553,12 @@ function handleCommunitySubmit(
+         nsfw: cForm.nsfw,
+         posting_restricted_to_mods: cForm.posting_restricted_to_mods,
+         discussion_languages: cForm.discussion_languages,
+-        visibility: cForm.visibility,
++        policy: cForm.policy,
+         post_upvotes: cForm.post_upvotes,
+         post_downvotes: cForm.post_downvotes,
+         comment_upvotes: cForm.comment_upvotes,
+         comment_downvotes: cForm.comment_downvotes,
+-      });
++      } as CreateCommunity & { policy: CommunityPolicy });
+     }
+   }
+ }
+@@ -505,13 +608,6 @@ function handleCommunityPostingRestrictedToMods(
+   );
+ }
+ 
+-function handleCommunityVisibilityChange(
+-  i: CommunityForm,
+-  val: CommunityVisibility,
+-) {
+-  i.setState(s => ((s.form.visibility = val), s));
+-}
+-
+ function handleCommunityVoteModeChange(
+   i: CommunityForm,
+   val: VoteSettings,
+diff --git a/src/shared/components/community/community-invitations.tsx b/src/shared/components/community/community-invitations.tsx
+new file mode 100644
+index 0000000..863abc8
+--- /dev/null
++++ b/src/shared/components/community/community-invitations.tsx
+@@ -0,0 +1,121 @@
++import { Component } from "inferno";
++import {
++  HttpService,
++  I18NextService,
++  UnreadCounterService,
++} from "../../services";
++import { toast } from "@utils/app";
++import { communityInvitationDecision } from "./community-invitation";
++
++type Invitation = {
++  id: number;
++  community_id: number;
++  issuer_id?: number;
++};
++type InvitationWithNames = Invitation & {
++  communityName: string;
++  issuerName: string;
++};
++type ListResponse = { invitations: Invitation[] };
++
++export class CommunityInvitations extends Component<
++  Record<string, never>,
++  { invitations: InvitationWithNames[]; loading: boolean }
++> {
++  state = { invitations: [] as InvitationWithNames[], loading: true };
++
++  async componentDidMount() {
++    await this.load();
++  }
++
++  async load() {
++    const result = await HttpService.client.wrapper<
++      Record<string, never>,
++      ListResponse
++    >("GET" as never, "/community/invitation/list", {}, undefined);
++    if (result.state !== "success") {
++      this.setState({ loading: false });
++      toast(I18NextService.i18n.t("community_invitation_failed"), "danger");
++      return;
++    }
++    const invitations = await Promise.all(
++      result.data.invitations.map(async invitation => {
++        const community = await HttpService.client.getCommunity({
++          id: invitation.community_id,
++        });
++        const issuer = invitation.issuer_id
++          ? await HttpService.client.getPersonDetails({
++              person_id: invitation.issuer_id,
++            })
++          : undefined;
++        return {
++          ...invitation,
++          communityName:
++            community.state === "success"
++              ? community.data.community_view.community.name
++              : `#${invitation.community_id}`,
++          issuerName:
++            issuer?.state === "success"
++              ? issuer.data.person_view.person.name
++              : I18NextService.i18n.t("community_invitation_remote_issuer"),
++        };
++      }),
++    );
++    this.setState({ invitations, loading: false });
++  }
++
++  async respond(invitation_id: number, accept: boolean) {
++    const result = await HttpService.client.wrapper<
++      { invitation_id: number; accept: boolean },
++      object
++    >(
++      "POST" as never,
++      "/community/invitation/respond",
++      communityInvitationDecision(invitation_id, accept),
++      undefined,
++    );
++    if (result.state === "success") {
++      await this.load();
++      await UnreadCounterService.Instance.updateUnreadCounts();
++    } else {
++      toast(I18NextService.i18n.t("community_invitation_failed"), "danger");
++    }
++  }
++
++  render() {
++    return (
++      <main className="container-lg mt-3">
++        <h1>{I18NextService.i18n.t("community_invitations")}</h1>
++        {this.state.loading ? (
++          <p>{I18NextService.i18n.t("loading")}</p>
++        ) : this.state.invitations.length === 0 ? (
++          <p>{I18NextService.i18n.t("community_invitations_empty")}</p>
++        ) : (
++          <ul className="list-group">
++            {this.state.invitations.map(invitation => (
++              <li className="list-group-item" key={invitation.id}>
++                <p>
++                  {invitation.communityName} · {invitation.issuerName}
++                </p>
++                <button
++                  type="button"
++                  className="btn btn-primary me-2"
++                  onClick={() => this.respond(invitation.id, true)}
++                >
++                  {I18NextService.i18n.t("community_invitation_accept")}
++                </button>
++                <button
++                  type="button"
++                  className="btn btn-secondary"
++                  onClick={() => this.respond(invitation.id, false)}
++                >
++                  {I18NextService.i18n.t("community_invitation_decline")}
++                </button>
++              </li>
++            ))}
++          </ul>
++        )}
++      </main>
++    );
++  }
++}
+diff --git a/src/shared/components/community/community-invite-form.tsx b/src/shared/components/community/community-invite-form.tsx
+new file mode 100644
+index 0000000..5403b26
+--- /dev/null
++++ b/src/shared/components/community/community-invite-form.tsx
+@@ -0,0 +1,86 @@
++import { Component, FormEvent } from "inferno";
++import { HttpService, I18NextService } from "../../services";
++import { toast } from "@utils/app";
++
++type InviteForm = {
++  community_id: number;
++  person_id: number;
++  add_directly: boolean;
++};
++type InviteResult = { added: boolean; invitation: { id: number } | null };
++
++export class CommunityInviteForm extends Component<
++  { communityId: number },
++  { username: string; direct: boolean; loading: boolean }
++> {
++  state = { username: "", direct: false, loading: false };
++
++  async submit(event: FormEvent<HTMLFormElement>) {
++    event.preventDefault();
++    this.setState({ loading: true });
++    const user = await HttpService.client.getPersonDetails({
++      username: this.state.username.replace(/^@/, ""),
++    });
++    if (user.state !== "success") {
++      this.setState({ loading: false });
++      toast(I18NextService.i18n.t("community_invitation_failed"), "danger");
++      return;
++    }
++    const result = await HttpService.client.wrapper<InviteForm, InviteResult>(
++      "POST" as never,
++      "/community/invitation",
++      {
++        community_id: this.props.communityId,
++        person_id: user.data.person_view.person.id,
++        add_directly: this.state.direct,
++      },
++      undefined,
++    );
++    this.setState({
++      loading: false,
++      username: result.state === "success" ? "" : this.state.username,
++    });
++    toast(
++      I18NextService.i18n.t(
++        result.state === "success"
++          ? "community_invitation_sent"
++          : "community_invitation_failed",
++      ),
++      result.state === "success" ? "success" : "danger",
++    );
++  }
++
++  render() {
++    return (
++      <details className="mt-2">
++        <summary>{I18NextService.i18n.t("community_invite_member")}</summary>
++        <form
++          onSubmit={e => this.submit(e)}
++          className="d-flex flex-column gap-2 mt-2"
++        >
++          <label htmlFor="community-invite-username">
++            {I18NextService.i18n.t("community_invite_username")}
++          </label>
++          <input
++            id="community-invite-username"
++            className="form-control"
++            required
++            value={this.state.username}
++            onInput={e => this.setState({ username: e.currentTarget.value })}
++          />
++          <label>
++            <input
++              type="checkbox"
++              checked={this.state.direct}
++              onChange={e => this.setState({ direct: e.currentTarget.checked })}
++            />{" "}
++            {I18NextService.i18n.t("community_invitation_direct_add")}
++          </label>
++          <button className="btn btn-secondary" disabled={this.state.loading}>
++            {I18NextService.i18n.t("community_invite_submit")}
++          </button>
++        </form>
++      </details>
++    );
++  }
++}
+diff --git a/src/shared/components/community/community-policy.test.ts b/src/shared/components/community/community-policy.test.ts
+new file mode 100644
+index 0000000..20e65e3
+--- /dev/null
++++ b/src/shared/components/community/community-policy.test.ts
+@@ -0,0 +1,87 @@
++import { strict as assert } from "node:assert";
++import { test } from "node:test";
++import type { Community } from "lemmy-js-client";
++import {
++  communityPolicy,
++  communityPolicyWarnings,
++  validCommunityPolicy,
++} from "./community-policy.ts";
++
++void test("maps legacy local-only private to login-required public access", () => {
++  const policy = communityPolicy({
++    visibility: "local_only_private",
++  } as Community);
++  assert.equal(policy.access_policy, "public");
++  assert.equal(policy.require_login, true);
++  assert.equal(policy.federated, false);
++  assert.equal(policy.join_policy, "open");
++});
++
++void test("independent fields override the compatibility visibility", () => {
++  const community = {
++    visibility: "private",
++    access_policy: "unlisted",
++    require_login: false,
++    federated: true,
++    directory_visible: false,
++    hide_from_aggregate_feeds: true,
++    join_policy: "approval",
++  } as unknown as Community;
++  assert.deepEqual(communityPolicy(community), {
++    access_policy: "unlisted",
++    require_login: false,
++    federated: true,
++    directory_visible: false,
++    hide_from_aggregate_feeds: true,
++    join_policy: "approval",
++  });
++});
++
++void test("warns only when federation and login are both enabled", () => {
++  const policy = communityPolicy();
++  assert.deepEqual(communityPolicyWarnings(policy), []);
++  assert.deepEqual(
++    communityPolicyWarnings({
++      ...policy,
++      federated: true,
++      require_login: false,
++    }),
++    [],
++  );
++  assert.deepEqual(
++    communityPolicyWarnings({
++      ...policy,
++      federated: false,
++      require_login: true,
++    }),
++    [],
++  );
++  assert.deepEqual(
++    communityPolicyWarnings({
++      ...policy,
++      federated: true,
++      require_login: true,
++    }),
++    ["community_federation_login_warning"],
++  );
++});
++
++void test("rejects private communities with open self-service joining", () => {
++  const policy = communityPolicy();
++  assert.equal(
++    validCommunityPolicy({ ...policy, access_policy: "private" }),
++    false,
++  );
++  assert.equal(
++    validCommunityPolicy({
++      ...policy,
++      access_policy: "private",
++      join_policy: "approval",
++    }),
++    true,
++  );
++  assert.equal(
++    validCommunityPolicy({ ...policy, access_policy: "public" }),
++    true,
++  );
++});
+diff --git a/src/shared/components/community/community-policy.ts b/src/shared/components/community/community-policy.ts
+new file mode 100644
+index 0000000..9ee0b28
+--- /dev/null
++++ b/src/shared/components/community/community-policy.ts
+@@ -0,0 +1,53 @@
++import type { Community } from "lemmy-js-client";
++
++export type CommunityPolicy = {
++  access_policy: "public" | "unlisted" | "private";
++  require_login: boolean;
++  federated: boolean;
++  directory_visible: boolean;
++  hide_from_aggregate_feeds: boolean;
++  join_policy: "open" | "approval" | "closed";
++};
++
++export function validCommunityPolicy(policy: CommunityPolicy): boolean {
++  return policy.access_policy !== "private" || policy.join_policy !== "open";
++}
++
++export function communityPolicyWarnings(
++  policy: CommunityPolicy,
++): "community_federation_login_warning"[] {
++  return policy.federated && policy.require_login
++    ? ["community_federation_login_warning"]
++    : [];
++}
++
++export function communityPolicy(community?: Community): CommunityPolicy {
++  const fields: (Community & Partial<CommunityPolicy>) | undefined = community;
++  const legacy: string = community?.visibility ?? "public";
++  const privateCommunity =
++    legacy === "private" || legacy === "home_hidden_followers";
++  return {
++    access_policy:
++      fields?.access_policy ??
++      (privateCommunity
++        ? "private"
++        : legacy === "unlisted"
++          ? "unlisted"
++          : "public"),
++    require_login: fields?.require_login ?? legacy === "local_only_private",
++    federated:
++      fields?.federated ??
++      ![
++        "local_only_public",
++        "local_only_private",
++        "home_hidden_public",
++        "home_hidden_followers",
++      ].includes(legacy),
++    directory_visible: fields?.directory_visible ?? true,
++    hide_from_aggregate_feeds:
++      fields?.hide_from_aggregate_feeds ??
++      ["home_hidden_public", "home_hidden_followers"].includes(legacy),
++    join_policy:
++      fields?.join_policy ?? (privateCommunity ? "approval" : "open"),
++  };
++}
+diff --git a/src/shared/components/community/community-sidebar.tsx b/src/shared/components/community/community-sidebar.tsx
+index 35a92d6..f6d628a 100644
+--- a/src/shared/components/community/community-sidebar.tsx
++++ b/src/shared/components/community/community-sidebar.tsx
+@@ -1,3 +1,5 @@
++import { CommunityInviteForm } from "./community-invite-form";
++import { communityPolicy } from "./community-policy";
+ import { getQueryString, hostname } from "@utils/helpers";
+ import { amAdmin, amMod } from "@utils/roles";
+ import { Component, FormEvent } from "inferno";
+@@ -83,17 +85,12 @@ export class CommunitySidebar extends Component<SidebarProps, SidebarState> {
+     const { communityView, myUserInfo } = this.props;
+     const {
+       community,
+-      community: {
+-        name,
+-        ap_id,
+-        summary,
+-        posting_restricted_to_mods,
+-        visibility,
+-      },
++      community: { name, ap_id, summary, posting_restricted_to_mods },
+       community_actions: { received_ban_at } = {},
+     } = communityView;
+ 
+-    const visibilityLabel = `community_visibility_${visibility}` as const;
++    const visibilityLabel =
++      `community_visibility_${communityPolicy(community).access_policy}` as const;
+     const visibilityDescription = `${visibilityLabel}_desc` as const;
+     const canViewCommunity_ = canViewCommunity(communityView);
+ 
+@@ -127,6 +124,9 @@ export class CommunitySidebar extends Component<SidebarProps, SidebarState> {
+                   {!received_ban_at && (
+                     <>
+                       <SubscribeButton
++                        joiningClosed={
++                          communityPolicy(community).join_policy === "closed"
++                        }
+                         followState={
+                           communityView.community_actions?.follow_state
+                         }
+@@ -153,6 +153,9 @@ export class CommunitySidebar extends Component<SidebarProps, SidebarState> {
+                   {this.amModOrAdminAndLocal() && (
+                     <CommunitySettingsLink community={community} />
+                   )}
++                  {this.amModOrAdminAndLocal() && community.local && (
++                    <CommunityInviteForm communityId={community.id} />
++                  )}
+                   {amAdmin(myUserInfo) && (
+                     <>
+                       <button
+diff --git a/src/shared/components/community/community.tsx b/src/shared/components/community/community.tsx
+index 47661ad..5d2778b 100644
+--- a/src/shared/components/community/community.tsx
++++ b/src/shared/components/community/community.tsx
+@@ -1,3 +1,4 @@
++import { communityPolicy } from "./community-policy";
+ import {
+   canViewCommunity,
+   commentsToFlatNodes,
+@@ -1562,8 +1563,7 @@ function ShowWarning({ res }: ShowWarningProps) {
+   const notFederated =
+     res.community_view.can_mod &&
+     community.subscribers === community.subscribers_local &&
+-    community.visibility !== "local_only_public" &&
+-    community.visibility !== "local_only_private";
++    communityPolicy(community).federated;
+ 
+   const oneWeekAgo = new Date(new Date().getTime() - 7 * 24 * 60 * 60 * 1000);
+   const deadInstance =
+diff --git a/src/shared/components/person/settings.tsx b/src/shared/components/person/settings.tsx
+index abaa742..1b790b9 100644
+--- a/src/shared/components/person/settings.tsx
++++ b/src/shared/components/person/settings.tsx
+@@ -109,6 +109,9 @@ type SettingsData = RouteDataResponse<{
+   instancesRes: PagedResponse<FederatedInstanceView>;
+ }>;
+ 
++type CommunityInvitationPreference =
++  "allow_additions" | "invitation_only" | "reject_all";
++
+ interface SettingsState {
+   saveRes: RequestState<SuccessResponse>;
+   changePasswordRes: RequestState<LoginResponse>;
+@@ -117,7 +120,9 @@ interface SettingsState {
+   generateTotpRes: RequestState<GenerateTotpSecretResponse>;
+   editTotpRes: RequestState<EditTotpResponse>;
+   // TODO redo these forms
+-  saveUserSettingsForm: SaveUserSettings;
++  saveUserSettingsForm: SaveUserSettings & {
++    community_invitation_preference?: CommunityInvitationPreference;
++  };
+   changePasswordForm: {
+     new_password?: string;
+     new_password_verify?: string;
+@@ -279,6 +284,13 @@ export class Settings extends Component<SettingsRouteProps, SettingsState> {
+         instancePersonsBlocks: mui.instance_persons_blocks,
+         saveUserSettingsForm: {
+           ...this.state.saveUserSettingsForm,
++          community_invitation_preference:
++            (
++              mui.local_user_view
++                .local_user as typeof mui.local_user_view.local_user & {
++                community_invitation_preference?: CommunityInvitationPreference;
++              }
++            ).community_invitation_preference ?? "invitation_only",
+           show_nsfw,
+           blur_nsfw,
+           theme: theme ?? "browser",
+@@ -1080,6 +1092,43 @@ export class Settings extends Component<SettingsRouteProps, SettingsState> {
+             />
+           </div>
+         </div>
++        <div className="mb-3 row align-items-center">
++          <label
++            className="col-sm-3 col-form-label"
++            htmlFor="community-invitation-preference"
++          >
++            {I18NextService.i18n.t("community_invitation_preference")}
++          </label>
++          <div className="col-sm-9">
++            <select
++              id="community-invitation-preference"
++              className="form-select"
++              value={
++                this.state.saveUserSettingsForm
++                  .community_invitation_preference ?? "invitation_only"
++              }
++              onChange={e =>
++                this.setState(
++                  s => (
++                    (s.saveUserSettingsForm.community_invitation_preference = e
++                      .currentTarget.value as CommunityInvitationPreference),
++                    s
++                  ),
++                )
++              }
++            >
++              <option value="allow_additions">
++                {I18NextService.i18n.t("community_invitation_allow_additions")}
++              </option>
++              <option value="invitation_only">
++                {I18NextService.i18n.t("community_invitation_only")}
++              </option>
++              <option value="reject_all">
++                {I18NextService.i18n.t("community_invitation_reject_all")}
++              </option>
++            </select>
++          </div>
++        </div>
+         <div className="row mb-3">
+           <div className="col">
+             <FilterChipCheckbox
+diff --git a/src/shared/services/UnreadCounterService.ts b/src/shared/services/UnreadCounterService.ts
+index c0afaa6..08d0b05 100644
+--- a/src/shared/services/UnreadCounterService.ts
++++ b/src/shared/services/UnreadCounterService.ts
+@@ -18,6 +18,9 @@ export class UnreadCounterService {
+   public unreadApplicationCount: BehaviorSubject<number> =
+     new BehaviorSubject<number>(0);
+ 
++  public communityInvitationCount: BehaviorSubject<number> =
++    new BehaviorSubject<number>(0);
++
+   public pendingFollowCount: BehaviorSubject<number> =
+     new BehaviorSubject<number>(0);
+ 
+@@ -51,6 +54,10 @@ export class UnreadCounterService {
+       if (unreadCountRes.state === "success") {
+         const data = unreadCountRes.data;
+         this.notificationCount.next(data.notification_count);
++        this.communityInvitationCount.next(
++          (data as typeof data & { community_invitation_count?: number })
++            .community_invitation_count ?? 0,
++        );
+         if (data.report_count) {
+           this.unreadReportCount.next(data.report_count);
+         }
+diff --git a/src/shared/utils/app.ts b/src/shared/utils/app.ts
+index cba2a32..27d645a 100644
+--- a/src/shared/utils/app.ts
++++ b/src/shared/utils/app.ts
+@@ -1,3 +1,4 @@
++import { communityPolicy } from "@components/community/community-policy";
+ import {
+   CommentView,
+   CommunityView,
+@@ -907,7 +908,7 @@ export function postIsInteractable(
+ 
+ export function canViewCommunity(cv: CommunityView): boolean {
+   return (
+-    cv.community.visibility !== "private" ||
++    communityPolicy(cv.community).access_policy !== "private" ||
+     cv.community_actions?.follow_state === "accepted" ||
+     cv.can_mod
+   );
+@@ -948,7 +949,7 @@ export function filterCommunitySelection(
+       // filter out private comms unless the current user follows it
+       .filter(
+         c =>
+-          c.community.visibility !== "private" ||
++          communityPolicy(c.community).access_policy !== "private" ||
+           follows?.includes(c.community.id),
+       )
+   );
+diff --git a/src/shared/utils/roles.ts b/src/shared/utils/roles.ts
+index 6b2fe34..547aaea 100644
+--- a/src/shared/utils/roles.ts
++++ b/src/shared/utils/roles.ts
+@@ -1,3 +1,4 @@
++import { communityPolicy } from "@components/community/community-policy";
+ import {
+   CommentSlimView,
+   CommentView,
+@@ -93,8 +94,11 @@ export function moderatesPrivateCommunity(
+   myUserInfo: MyUserInfo | undefined,
+ ): boolean {
+   return (
+-    myUserInfo?.moderates?.some(c => c.community.visibility === "private") ??
+-    false
++    amAdmin(myUserInfo) ||
++    (myUserInfo?.moderates?.some(
++      c => communityPolicy(c.community).join_policy === "approval",
++    ) ??
++      false)
+   );
+ }
+ 
+diff --git a/src/shared/utils/routes.ts b/src/shared/utils/routes.ts
+index a1110f4..bfc5be6 100644
+--- a/src/shared/utils/routes.ts
++++ b/src/shared/utils/routes.ts
+@@ -1,3 +1,4 @@
++import { CommunityInvitations } from "@components/community/community-invitations";
+ import { IRouteProps, RouteComponentProps } from "inferno-router";
+ import {
+   Communities,
+@@ -281,6 +282,10 @@ export const routes: IRoutePropsWithFetch<
+     fetchInitialData: RegistrationApplications.fetchInitialData,
+     getQueryParams: getRegistrationApplicationQueryParams,
+   } as RegistrationApplicationsFetchConfig,
++  {
++    path: `/community_invitations`,
++    component: CommunityInvitations,
++  },
+   {
+     path: `/pending_follows`,
+     component: PendingFollows,

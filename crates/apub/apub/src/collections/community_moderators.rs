@@ -130,7 +130,8 @@ mod tests {
     let context = context.reset_request_count();
     ApubCommunityModerators::verify(&json, &url, &context).await?;
     ApubCommunityModerators::from_json(json, &community, &context).await?;
-    assert_eq!(context.request_count(), 1);
+    // parse_lemmy_person just refreshed this actor, so dereferencing it uses the database.
+    assert_eq!(context.request_count(), 0);
 
     let current_moderators =
       CommunityModeratorView::for_community(&mut context.pool(), community_id).await?;

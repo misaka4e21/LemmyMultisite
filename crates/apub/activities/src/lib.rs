@@ -322,6 +322,13 @@ pub async fn match_outgoing_activities(
         send_apub_delete_in_community(actor, community, deletable, None, removed, None, &context)
           .await
       }
+      CommunityFederationTransition(actor, mut community, removed) => {
+        let deletable = DeletableObjects::Community(community.clone().into());
+        // A withdrawal must still reach existing remote followers after federation is disabled.
+        community.federated = true;
+        send_apub_delete_in_community(actor, community, deletable, None, removed, None, &context)
+          .await
+      }
       RemoveCommunity {
         moderator,
         community,

@@ -26,7 +26,7 @@ use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::connection::DbPool;
 use lemmy_utils::{
   CACHE_DURATION_FEDERATION,
-  error::{LemmyResult, UntranslatedError},
+  error::{LemmyErrorType, LemmyResult, UntranslatedError},
 };
 use moka::future::Cache;
 use std::sync::{Arc, LazyLock};
@@ -222,10 +222,7 @@ impl<L: GetActorType, R: GetActorType> GetActorType for either::Either<L, R> {
 /// Marks object as public only if the community is public
 pub fn generate_to(community: &Community) -> LemmyResult<Vec<Url>> {
   let ap_id = community.ap_id.clone().into();
-  if matches!(
-    community.visibility,
-    CommunityVisibility::Public | CommunityVisibility::HomeHiddenPublic
-  ) {
+  if community.access_policy != "private" && !community.require_login {
     Ok(vec![ap_id, public()])
   } else {
     Ok(vec![
@@ -242,6 +239,9 @@ pub async fn verify_person_in_community(
   community: &ApubCommunity,
   context: &Data<LemmyContext>,
 ) -> LemmyResult<()> {
+  if community.local && !community.can_federate() {
+    return Err(LemmyErrorType::NotFound.into());
+  }
   let person = person_id.dereference(context).await?;
   InstanceActions::check_ban(&mut context.pool(), person.id, person.instance_id).await?;
   CommunityPersonBanView::check(&mut context.pool(), person.id, community.id).await
@@ -257,6 +257,9 @@ pub async fn verify_person_in_site_or_community(
   let person = person_id.dereference(context).await?;
   InstanceActions::check_ban(&mut context.pool(), person.id, person.instance_id).await?;
   if let Either::Right(community) = site_or_community {
+    if community.local && !community.can_federate() {
+      return Err(LemmyErrorType::NotFound.into());
+    }
     let person_id = person.id;
     let community_id = community.id;
     CommunityPersonBanView::check(&mut context.pool(), person_id, community_id).await?;
@@ -275,17 +278,15 @@ pub fn verify_is_public(to: &[Url], cc: &[Url]) -> LemmyResult<()> {
 /// Returns an error if object visibility doesnt match community visibility
 /// (ie content in private community must also be private).
 pub fn verify_visibility(to: &[Url], cc: &[Url], community: &ApubCommunity) -> LemmyResult<()> {
-  use CommunityVisibility::*;
   let object_is_public = [to, cc].iter().any(|set| set.contains(&public()));
-  match community.visibility {
-    Public | Unlisted | HomeHiddenPublic if !object_is_public => {
-      Err(UntranslatedError::ObjectIsNotPublic.into())
+  if community.access_policy == "private" || community.require_login {
+    if object_is_public {
+      return Err(UntranslatedError::ObjectIsNotPrivate.into());
     }
-    Private | HomeHiddenFollowers if object_is_public => {
-      Err(UntranslatedError::ObjectIsNotPrivate.into())
-    }
-    _ => Ok(()),
+  } else if matches!(community.access_policy.as_str(), "public" | "unlisted") && !object_is_public {
+    return Err(UntranslatedError::ObjectIsNotPublic.into());
   }
+  Ok(())
 }
 
 pub async fn append_attachments_to_comment(

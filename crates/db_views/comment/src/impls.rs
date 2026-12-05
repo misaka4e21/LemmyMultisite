@@ -29,7 +29,7 @@ use lemmy_db_schema_file::{
   InstanceId, PersonId,
   enums::{
     CommentSortType::{self, *},
-    CommunityVisibility, ListingType,
+    ListingType,
   },
   joins::{
     creator_community_actions_join, creator_community_instance_actions_join,
@@ -127,7 +127,7 @@ impl CommentView {
         .filter(filter_home_hidden_followers_accepted())
     }
     if my_local_user.is_none() {
-      query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
+      query = query.filter(community::require_login.eq(false));
     }
 
     // Only the post creator can see comments on their own unpublished scheduled posts.
@@ -230,17 +230,14 @@ impl CommentQuery<'_> {
     query = match listing_type {
       ListingType::Subscribed => query.filter(filter_is_subscribed()),
       ListingType::Local => {
-        // Always filter out unlisted comms unless you follow them
-        query = query.filter(filter_unlisted_or_followed());
-
         // Only filter by local when there's no post or community given
-        if self.post_id.is_none() && self.community_id.is_none() {
+        if self.post_id.is_none() && self.community_id.is_none() && self.parent_path.is_none() {
           query.filter(community::local.eq(true))
         } else {
           query
         }
       }
-      ListingType::All => query.filter(filter_unlisted_or_followed()),
+      ListingType::All => query,
       ListingType::ModeratorView => {
         // Pre-fetch the moderator view community ids, since the join is too costly
         let community_ids = if let Some(my_person_id) = my_person_id {
@@ -265,11 +262,15 @@ impl CommentQuery<'_> {
 
     // Comments from unlisted communities should not be visible in Local/All feeds
     if self.community_id.is_none()
+      && self.post_id.is_none()
+      && self.parent_path.is_none()
       && (listing_type == ListingType::All || listing_type == ListingType::Local)
     {
       query = query.filter(filter_unlisted_or_followed());
     }
     if self.community_id.is_none()
+      && self.post_id.is_none()
+      && self.parent_path.is_none()
       && (listing_type == ListingType::All || listing_type == ListingType::Local)
     {
       query = query.filter(filter_not_home_hidden());
@@ -281,7 +282,7 @@ impl CommentQuery<'_> {
         .filter(filter_home_hidden_followers_accepted())
     }
     if self.local_user.is_none() {
-      query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
+      query = query.filter(community::require_login.eq(false));
     }
 
     // Only the post creator can see comments on their own unpublished scheduled posts.
@@ -435,7 +436,10 @@ mod tests {
     test_data::TestData,
     traits::{Bannable, Blockable, Followable, Likeable},
   };
-  use lemmy_db_schema_file::{enums::CommunityFollowerState, newtypes::CommentId};
+  use lemmy_db_schema_file::{
+    enums::{CommunityFollowerState, CommunityVisibility},
+    newtypes::CommentId,
+  };
   use lemmy_db_views_local_user::LocalUserView;
   use lemmy_diesel_utils::{
     connection::{DbPool, build_db_pool_for_tests},
@@ -464,10 +468,16 @@ mod tests {
 
     let timmy_person_form = PersonInsertForm::test_form(data.instance.id, "timmy");
     let timmy_person = Person::create(pool, &timmy_person_form).await?;
-    let timmy_local_user_form = LocalUserInsertForm::test_form_admin(timmy_person.id);
+    let timmy_local_user_form = LocalUserInsertForm {
+      local_site_id: data.local_site.id,
+      ..LocalUserInsertForm::test_form_admin(timmy_person.id)
+    };
     let timmy_local_user = LocalUser::create(pool, &timmy_local_user_form, vec![]).await?;
 
-    let holly_local_user_form = LocalUserInsertForm::test_form(data.person.id);
+    let holly_local_user_form = LocalUserInsertForm {
+      local_site_id: data.local_site.id,
+      ..LocalUserInsertForm::test_form(data.person.id)
+    };
     let holly_local_user = LocalUser::create(pool, &holly_local_user_form, vec![]).await?;
 
     let new_community = CommunityInsertForm::new(
@@ -532,6 +542,17 @@ mod tests {
     let comment_form_5 =
       CommentInsertForm::new(timmy_person.id, post.id, community.id, "Comment 5".into());
     let _comment_5 = Comment::create(pool, &comment_form_5, Some(&inserted_comment_4.path)).await?;
+    for comment_id in [
+      comment_0.id,
+      comment_1.id,
+      comment_2.id,
+      _inserted_comment_3.id,
+      inserted_comment_4.id,
+      _comment_5.id,
+    ] {
+      lemmy_db_schema::impls::presence::ensure_comment_site(pool, data.local_site.id, comment_id)
+        .await?;
+    }
 
     let timmy_blocks_holly_form = PersonBlockForm::new(timmy_person.id, holly_local_user.person_id);
     let inserted_block = PersonActions::block(pool, &timmy_blocks_holly_form).await?;
@@ -993,6 +1014,67 @@ mod tests {
 
   #[tokio::test]
   #[serial]
+  async fn unlisted_comments_remain_visible_in_direct_listings() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = init_data(pool).await?;
+    lemmy_db_schema::impls::presence::ensure_comment_site(
+      pool,
+      data.local_site.id,
+      data.comment_0.id,
+    )
+    .await?;
+    Community::update(
+      pool,
+      data.community.id,
+      &CommunityUpdateForm {
+        access_policy: Some("unlisted".into()),
+        ..Default::default()
+      },
+    )
+    .await?;
+    for listing_type in [ListingType::All, ListingType::Local] {
+      let aggregate = CommentQuery {
+        listing_type: Some(listing_type),
+        ..Default::default()
+      }
+      .list(pool, &data.site, &data.local_site)
+      .await?;
+      assert!(!aggregate.iter().any(|c| c.comment.id == data.comment_0.id));
+      for (community_id, post_id) in [(Some(data.community.id), None), (None, Some(data.post.id))] {
+        let direct = CommentQuery {
+          listing_type: Some(listing_type),
+          community_id,
+          post_id,
+          ..Default::default()
+        }
+        .list(pool, &data.site, &data.local_site)
+        .await?;
+        assert!(direct.iter().any(|c| c.comment.id == data.comment_0.id));
+      }
+    }
+    Community::update(
+      pool,
+      data.community.id,
+      &CommunityUpdateForm {
+        hide_from_aggregate_feeds: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let direct = CommentQuery {
+      listing_type: Some(ListingType::All),
+      post_id: Some(data.post.id),
+      ..Default::default()
+    }
+    .list(pool, &data.site, &data.local_site)
+    .await?;
+    assert!(direct.iter().any(|c| c.comment.id == data.comment_0.id));
+    cleanup(data, pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
   async fn comment_listings_home_hidden_visibility() -> LemmyResult<()> {
     let pool = &build_db_pool_for_tests();
     let pool = &mut pool.into();
@@ -1376,6 +1458,12 @@ mod tests {
         "unique_search_term_xyz".into(),
       ),
       None,
+    )
+    .await?;
+    lemmy_db_schema::impls::presence::ensure_comment_site(
+      pool,
+      data.local_site.id,
+      comment_on_scheduled.id,
     )
     .await?;
 

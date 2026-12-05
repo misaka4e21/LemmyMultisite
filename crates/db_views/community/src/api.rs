@@ -1,11 +1,12 @@
 use crate::{CommunityView, MultiCommunityView};
 use lemmy_db_schema::{
-  CommunitySortType, MultiCommunityListingType, MultiCommunitySortType, source::site::Site,
+  CommunitySortType, MultiCommunityListingType, MultiCommunitySortType,
+  source::{community::CommunityPolicy, community_invitation::CommunityInvitation, site::Site},
 };
 use lemmy_db_schema_file::{
   PersonId,
   enums::{CommunityNotificationsMode, CommunityVisibility, ListingType, TagColor, VoteSettings},
-  newtypes::{CommunityId, CommunityTagId, LanguageId, MultiCommunityId},
+  newtypes::{CommunityId, CommunityInvitationId, CommunityTagId, LanguageId, MultiCommunityId},
 };
 use lemmy_db_views_community_moderator::CommunityModeratorView;
 use lemmy_diesel_utils::pagination::PaginationCursor;
@@ -37,6 +38,39 @@ pub struct ApproveCommunityPendingFollower {
   pub community_id: CommunityId,
   pub follower_id: PersonId,
   pub approve: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub struct InviteCommunityMember {
+  pub community_id: CommunityId,
+  pub person_id: PersonId,
+  /// Direct addition is permitted only when the recipient opted in.
+  pub add_directly: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub struct RespondCommunityInvitation {
+  pub invitation_id: CommunityInvitationId,
+  pub accept: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub struct CommunityInvitationsResponse {
+  pub invitations: Vec<CommunityInvitation>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub struct CommunityInvitationActionResponse {
+  pub invitation: Option<CommunityInvitation>,
+  pub added: bool,
 }
 
 #[skip_serializing_none]
@@ -105,6 +139,8 @@ pub struct CreateCommunity {
   pub posting_restricted_to_mods: Option<bool>,
   pub discussion_languages: Option<Vec<LanguageId>>,
   pub visibility: Option<CommunityVisibility>,
+  /// Complete independent policy. Cannot be combined with legacy visibility.
+  pub policy: Option<CommunityPolicy>,
   pub post_upvotes: Option<VoteSettings>,
   pub post_downvotes: Option<VoteSettings>,
   pub comment_upvotes: Option<VoteSettings>,
@@ -142,6 +178,8 @@ pub struct EditCommunity {
   pub posting_restricted_to_mods: Option<bool>,
   pub discussion_languages: Option<Vec<LanguageId>>,
   pub visibility: Option<CommunityVisibility>,
+  /// Complete independent policy. Cannot be combined with legacy visibility.
+  pub policy: Option<CommunityPolicy>,
   pub post_upvotes: Option<VoteSettings>,
   pub post_downvotes: Option<VoteSettings>,
   pub comment_upvotes: Option<VoteSettings>,

@@ -16,6 +16,7 @@ use serde::Serialize;
 
 pub(crate) mod accept;
 pub(crate) mod follow;
+pub mod invitation;
 pub(crate) mod reject;
 pub(crate) mod undo_follow;
 

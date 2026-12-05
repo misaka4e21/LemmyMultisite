@@ -33,7 +33,7 @@ use lemmy_db_schema::{
   },
   traits::ApubActor,
 };
-use lemmy_db_schema_file::enums::{ActorType, CommunityVisibility};
+use lemmy_db_schema_file::enums::ActorType;
 use lemmy_diesel_utils::{sensitive::SensitiveString, traits::Crud};
 use lemmy_utils::{
   error::{LemmyError, LemmyResult},
@@ -136,9 +136,9 @@ impl Object for ApubCommunity {
       attributed_to: Some(AttributedTo::Lemmy(
         generate_moderators_url(&self.ap_id)?.into(),
       )),
-      manually_approves_followers: Some(self.visibility.requires_follower_approval()),
-      discoverable: Some(self.visibility != CommunityVisibility::Unlisted),
-      indexable: Some(self.visibility.can_view_without_login()),
+      manually_approves_followers: Some(self.join_policy != "open"),
+      discoverable: Some(self.directory_visible),
+      indexable: Some(self.can_view_without_login()),
       tag: community_tags
         .into_iter()
         .map(ApubCommunityTag::to_json)

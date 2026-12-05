@@ -93,3 +93,13 @@ Community administrators SHALL be able to require login for browsing independent
 #### Scenario: Anonymous user browses a login-required community
 - **WHEN** an anonymous user requests a login-required community or its content
 - **THEN** the content is unavailable
+
+#### Scenario: Federated community requires login
+- **WHEN** a federated community requires login
+- **THEN** its content is addressed and delivered only to accepted followers, without public addressing
+- **AND** remote non-followers may be unable to browse the content
+- **AND** a local logged-in nonmember can browse public or unlisted content subject to other access controls
+
+#### Scenario: Administrator enables federation and required login
+- **WHEN** an administrator configures a community with both federation and required login enabled
+- **THEN** the settings interface warns that content is sent only to accepted followers and remote non-followers may be unable to browse it

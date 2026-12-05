@@ -1,11 +1,15 @@
 use crate::util::LEMMY_TEST_FAST_FEDERATION;
 use chrono::{DateTime, TimeZone, Utc};
-use lemmy_db_schema::source::{activity::SentActivity, site::Site};
+use lemmy_db_schema::{
+  source::{activity::SentActivity, community::Community, site::Site},
+  traits::ApubActor,
+};
 use lemmy_db_schema_file::{InstanceId, newtypes::CommunityId};
 use lemmy_db_views_community_follower::CommunityFollowerView;
 use lemmy_diesel_utils::{
   connection::{ActualDbPool, DbPool},
   dburl::DbUrl,
+  traits::Crud,
 };
 use lemmy_utils::error::LemmyResult;
 use reqwest::Url;
@@ -39,6 +43,8 @@ static FOLLOW_REMOVALS_RECHECK_DELAY: LazyLock<chrono::TimeDelta> =
   LazyLock::new(|| chrono::TimeDelta::try_hours(1).expect("TimeDelta out of bounds"));
 
 pub trait DataSource: Send + Sync {
+  async fn activity_became_restricted(&self, activity: &SentActivity) -> LemmyResult<bool>;
+  async fn requires_current_followers(&self, community_id: CommunityId) -> LemmyResult<bool>;
   async fn read_site_from_instance_id(&self, instance_id: InstanceId) -> LemmyResult<Site>;
   async fn get_instance_followed_community_inboxes(
     &self,
@@ -57,6 +63,45 @@ impl DbDataSource {
 }
 
 impl DataSource for DbDataSource {
+  async fn activity_became_restricted(&self, activity: &SentActivity) -> LemmyResult<bool> {
+    let kind = activity.data.get("type").and_then(|v| v.as_str());
+    if !matches!(kind, Some("Create" | "Update" | "Announce")) {
+      return Ok(false);
+    }
+    // Keep withdrawal/restoration announcements deliverable after federation is disabled.
+    let is_content = kind != Some("Announce")
+      || !matches!(
+        activity
+          .data
+          .get("object")
+          .and_then(|v| v.get("type"))
+          .and_then(|v| v.as_str()),
+        Some("Delete" | "Undo")
+      );
+    let community = if let Some(id) = activity.send_community_followers_of {
+      Some(Community::read(&mut DbPool::Pool(&self.pool), id).await?)
+    } else if let Some(audience) = activity.data.get("audience").and_then(|v| v.as_str())
+      && let Ok(url) = Url::parse(audience)
+    {
+      Community::read_from_apub_id(&mut DbPool::Pool(&self.pool), &url.into()).await?
+    } else {
+      None
+    };
+    Ok(community.is_some_and(|c| {
+      (!c.can_federate() && is_content)
+        || (!activity.sensitive && (c.require_login || c.access_policy == "private"))
+    }))
+  }
+  async fn requires_current_followers(&self, community_id: CommunityId) -> LemmyResult<bool> {
+    let community = Community::read(&mut DbPool::Pool(&self.pool), community_id).await?;
+    // Approval can happen long after followed_at, so incremental cache refreshes cannot
+    // reliably discover newly accepted followers of approval-only communities.
+    Ok(
+      community.require_login
+        || community.access_policy == "private"
+        || community.join_policy != "open",
+    )
+  }
   async fn read_site_from_instance_id(&self, instance_id: InstanceId) -> LemmyResult<Site> {
     Site::read_from_instance_id(&mut DbPool::Pool(&self.pool), instance_id).await
   }
@@ -121,6 +166,15 @@ impl<T: DataSource> CommunityInboxCollector<T> {
   /// or 1 value (the shared inbox)
   /// > 1 values only happens for non-lemmy software
   pub async fn get_inbox_urls(&mut self, activity: &SentActivity) -> LemmyResult<Vec<Url>> {
+    // An old public activity can still be queued after its community becomes restricted.
+    // It cannot safely be forwarded with its original public addressing or recipients.
+    if self
+      .data_source
+      .activity_became_restricted(activity)
+      .await?
+    {
+      return Ok(Vec::new());
+    }
     let mut inbox_urls: HashSet<Url> = HashSet::new();
 
     if activity.send_all_instances {
@@ -138,10 +192,22 @@ impl<T: DataSource> CommunityInboxCollector<T> {
         inbox_urls.insert(site.inbox_url.inner().clone());
       }
     }
-    if let Some(t) = &activity.send_community_followers_of
-      && let Some(urls) = self.followed_communities.get(t)
-    {
-      inbox_urls.extend(urls.iter().cloned());
+    if let Some(t) = activity.send_community_followers_of {
+      if self.data_source.requires_current_followers(t).await? {
+        // Restricted content must not use a cache that may retain revoked followers.
+        let current = self
+          .data_source
+          .get_instance_followed_community_inboxes(self.instance_id, Utc.timestamp_nanos(0))
+          .await?;
+        inbox_urls.extend(
+          current
+            .into_iter()
+            .filter(|(id, _)| *id == t)
+            .map(|(_, url)| url.into()),
+        );
+      } else if let Some(urls) = self.followed_communities.get(&t) {
+        inbox_urls.extend(urls.iter().cloned());
+      }
     }
     inbox_urls.extend(
       activity
@@ -221,11 +287,16 @@ impl<T: DataSource> CommunityInboxCollector<T> {
 mod tests {
   use super::*;
   use lemmy_db_schema::source::activity::SentActivity;
+  use lemmy_db_schema::{
+    source::community::{CommunityInsertForm, CommunityUpdateForm},
+    test_data::TestData,
+  };
   use lemmy_db_schema_file::{
     InstanceId,
     enums::ActorType,
     newtypes::{ActivityId, CommunityId, LocalSiteId, SiteId},
   };
+  use lemmy_diesel_utils::connection::build_db_pool_for_tests;
   use lemmy_utils::error::LemmyResult;
   use mockall::mock;
   use serde_json::json;
@@ -233,6 +304,8 @@ mod tests {
   mock! {
       DataSource {}
       impl DataSource for DataSource {
+          async fn activity_became_restricted(&self, activity: &SentActivity) -> LemmyResult<bool>;
+          async fn requires_current_followers(&self, community_id: CommunityId) -> LemmyResult<bool>;
           async fn read_site_from_instance_id(&self, instance_id: InstanceId) -> LemmyResult<Site>;
           async fn get_instance_followed_community_inboxes(
               &self,
@@ -243,7 +316,13 @@ mod tests {
   }
 
   fn setup_collector() -> CommunityInboxCollector<MockDataSource> {
-    let mock_data_source = MockDataSource::new();
+    let mut mock_data_source = MockDataSource::new();
+    mock_data_source
+      .expect_activity_became_restricted()
+      .returning(|_| Ok(false));
+    mock_data_source
+      .expect_requires_current_followers()
+      .returning(|_| Ok(false));
     let instance_id = InstanceId(1);
     let domain = "example.com".to_string();
     CommunityInboxCollector::new(mock_data_source, instance_id, domain)
@@ -317,6 +396,127 @@ mod tests {
     assert_eq!(result.len(), 1);
     assert_eq!(result[0], site_inbox);
 
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn queued_activity_tracks_current_community_policy() -> LemmyResult<()> {
+    let pool = build_db_pool_for_tests();
+    let mut db = DbPool::Pool(&pool);
+    let data = TestData::create(&mut db).await?;
+    let community = Community::create(
+      &mut db,
+      &CommunityInsertForm {
+        local: Some(true),
+        origin_local_site_id: Some(data.local_site.id),
+        ..CommunityInsertForm::new(data.instance.id, "queue_policy".into(), "key".into())
+      },
+    )
+    .await?;
+    let source = DbDataSource::new(pool.clone());
+    let mut activity = SentActivity {
+      id: ActivityId(1),
+      ap_id: Url::parse("https://example.com/activities/create/1")?.into(),
+      data: json!({"type": "Create", "audience": community.ap_id.to_string()}),
+      sensitive: false,
+      published_at: Utc::now(),
+      send_inboxes: vec![],
+      send_community_followers_of: None,
+      send_all_instances: false,
+      actor_type: ActorType::Person,
+      actor_apub_id: None,
+      local_site_id: data.local_site.id,
+    };
+    assert!(!source.activity_became_restricted(&activity).await?);
+    Community::update(
+      &mut db,
+      community.id,
+      &CommunityUpdateForm {
+        require_login: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    assert!(source.activity_became_restricted(&activity).await?);
+    activity.send_community_followers_of = Some(community.id);
+    assert!(source.activity_became_restricted(&activity).await?);
+    activity.sensitive = true;
+    assert!(!source.activity_became_restricted(&activity).await?);
+    Community::update(
+      &mut db,
+      community.id,
+      &CommunityUpdateForm {
+        federated: Some(false),
+        ..Default::default()
+      },
+    )
+    .await?;
+    assert!(source.activity_became_restricted(&activity).await?);
+    activity.data = json!({"type": "Announce", "object": {"type": "Delete"}});
+    assert!(!source.activity_became_restricted(&activity).await?);
+    Community::delete(&mut db, community.id).await?;
+    data.delete(&mut db).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn queued_activity_restricted_after_creation_is_not_delivered() -> LemmyResult<()> {
+    let mut source = MockDataSource::new();
+    source
+      .expect_activity_became_restricted()
+      .returning(|_| Ok(true));
+    let mut collector = CommunityInboxCollector::new(source, InstanceId(1), "example.com".into());
+    let activity = SentActivity {
+      id: ActivityId(1),
+      ap_id: Url::parse("https://example.com/activities/create/1")?.into(),
+      data: json!({"type": "Create"}),
+      sensitive: false,
+      published_at: Utc::now(),
+      send_inboxes: vec![Some(Url::parse("https://example.com/inbox")?.into())],
+      send_community_followers_of: Some(CommunityId(1)),
+      send_all_instances: true,
+      actor_type: ActorType::Person,
+      actor_apub_id: None,
+      local_site_id: LocalSiteId(1),
+    };
+    assert!(collector.get_inbox_urls(&activity).await?.is_empty());
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn restricted_community_uses_current_followers() -> LemmyResult<()> {
+    let community_id = CommunityId(1);
+    let stale = Url::parse("https://example.com/stale/inbox")?;
+    let current = Url::parse("https://example.com/current/inbox")?;
+    let mut source = MockDataSource::new();
+    source
+      .expect_activity_became_restricted()
+      .returning(|_| Ok(false));
+    source
+      .expect_requires_current_followers()
+      .returning(|_| Ok(true));
+    let current_inbox = current.clone();
+    source
+      .expect_get_instance_followed_community_inboxes()
+      .returning(move |_, _| Ok(vec![(community_id, current_inbox.clone().into())]));
+    let mut collector = CommunityInboxCollector::new(source, InstanceId(1), "example.com".into());
+    collector
+      .followed_communities
+      .insert(community_id, HashSet::from([stale]));
+    let activity = SentActivity {
+      id: ActivityId(1),
+      ap_id: Url::parse("https://example.com/activities/1")?.into(),
+      data: json!({}),
+      sensitive: false,
+      published_at: Utc::now(),
+      send_inboxes: vec![],
+      send_community_followers_of: Some(community_id),
+      send_all_instances: false,
+      actor_type: ActorType::Person,
+      actor_apub_id: None,
+      local_site_id: LocalSiteId(1),
+    };
+    assert_eq!(collector.get_inbox_urls(&activity).await?, vec![current]);
     Ok(())
   }
 

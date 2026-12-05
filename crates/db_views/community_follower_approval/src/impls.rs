@@ -17,7 +17,7 @@ use lemmy_db_schema::{
 };
 use lemmy_db_schema_file::{
   InstanceId, PersonId, aliases,
-  enums::{CommunityFollowerState, CommunityVisibility},
+  enums::CommunityFollowerState,
   newtypes::{CommunityId, LocalSiteId},
   schema::{community, community_actions, person},
 };
@@ -76,10 +76,7 @@ impl PendingFollowerView {
           .field(community_actions::became_moderator_at)
           .is_null(),
       )
-      .filter(community::visibility.eq_any([
-        CommunityVisibility::Private,
-        CommunityVisibility::HomeHiddenFollowers,
-      ]))
+      .filter(community::join_policy.eq("approval"))
       .select((
         person1_select(),
         community::all_columns,
@@ -160,10 +157,7 @@ impl PendingFollowerView {
     let conn = &mut get_conn(pool).await?;
     Self::joins()
       .filter(community_actions::became_moderator_at.is_not_null())
-      .filter(community::visibility.eq_any([
-        CommunityVisibility::Private,
-        CommunityVisibility::HomeHiddenFollowers,
-      ]))
+      .filter(community::join_policy.eq("approval"))
       .filter(person::id.eq(mod_id))
       .filter(
         follower_community_actions
@@ -185,7 +179,7 @@ impl PendingFollowerView {
     from_person_id: PersonId,
     community: &Community,
   ) -> LemmyResult<()> {
-    if !community.visibility.requires_follower_approval() {
+    if community.access_policy != "private" {
       return Ok(());
     }
     let conn = &mut get_conn(pool).await?;
@@ -208,10 +202,7 @@ impl PendingFollowerView {
     let conn = &mut get_conn(pool).await?;
     select(exists(
       Self::joins()
-        .filter(community::visibility.eq_any([
-          CommunityVisibility::Private,
-          CommunityVisibility::HomeHiddenFollowers,
-        ]))
+        .filter(community::access_policy.eq("private"))
         .filter(community_actions::community_id.eq(community_id))
         .filter(aliases::person1.field(person::instance_id).eq(instance_id))
         .filter(community_actions::follow_state.eq(CommunityFollowerState::Accepted)),

@@ -18,7 +18,7 @@ use lemmy_db_schema::{
 };
 use lemmy_db_schema_file::{
   PersonId, aliases,
-  enums::{CommunityVisibility, ListingType, ModlogKind},
+  enums::{CommunityFollowerState, ListingType, ModlogKind},
   newtypes::{CommentId, CommunityId, ModlogId, PostId},
   schema::{comment, community, community_actions, instance, local_user, modlog, person, post},
 };
@@ -157,10 +157,10 @@ impl ModlogQuery<'_> {
     if !self.local_user.is_admin() {
       query = query.filter(
         community::id.is_null().or(
-          community::visibility
-            .ne(CommunityVisibility::Private)
-            .and(community::visibility.ne(CommunityVisibility::HomeHiddenFollowers))
-            .or(filter_is_subscribed()),
+          community::access_policy
+            .ne("private")
+            .or(community_actions::follow_state.eq(Some(CommunityFollowerState::Accepted)))
+            .or(community_actions::became_moderator_at.is_not_null()),
         ),
       );
     }
@@ -170,7 +170,7 @@ impl ModlogQuery<'_> {
       query = query.filter(
         community::id
           .is_null()
-          .or(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate)),
+          .or(community::require_login.eq(false)),
       );
     }
 
@@ -243,7 +243,7 @@ mod tests {
     person::{Person, PersonInsertForm},
     post::{Post, PostInsertForm},
   };
-  use lemmy_db_schema_file::enums::ModlogKind;
+  use lemmy_db_schema_file::enums::{CommunityVisibility, ModlogKind};
   use lemmy_diesel_utils::{
     connection::{DbPool, build_db_pool_for_tests},
     traits::Crud,

@@ -14,6 +14,180 @@ use {
   lemmy_db_schema_file::schema::{community, community_actions},
 };
 
+/// Independent community settings used by the policy-aware API.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub struct CommunityPolicy {
+  pub access_policy: CommunityAccessPolicy,
+  pub require_login: bool,
+  pub federated: bool,
+  pub directory_visible: bool,
+  pub hide_from_aggregate_feeds: bool,
+  pub join_policy: CommunityJoinPolicy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub enum CommunityAccessPolicy {
+  Public,
+  Unlisted,
+  Private,
+}
+
+impl CommunityAccessPolicy {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Public => "public",
+      Self::Unlisted => "unlisted",
+      Self::Private => "private",
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub enum CommunityJoinPolicy {
+  Open,
+  Approval,
+  Closed,
+}
+
+impl CommunityJoinPolicy {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Open => "open",
+      Self::Approval => "approval",
+      Self::Closed => "closed",
+    }
+  }
+}
+
+impl CommunityPolicy {
+  pub fn from_legacy(visibility: CommunityVisibility) -> Self {
+    use CommunityVisibility::*;
+    Self {
+      access_policy: match visibility {
+        Unlisted => CommunityAccessPolicy::Unlisted,
+        Private | HomeHiddenFollowers => CommunityAccessPolicy::Private,
+        _ => CommunityAccessPolicy::Public,
+      },
+      require_login: visibility == LocalOnlyPrivate,
+      federated: visibility.can_federate(),
+      directory_visible: true,
+      hide_from_aggregate_feeds: matches!(visibility, HomeHiddenPublic | HomeHiddenFollowers),
+      join_policy: if visibility.requires_follower_approval() {
+        CommunityJoinPolicy::Approval
+      } else {
+        CommunityJoinPolicy::Open
+      },
+    }
+  }
+
+  /// Return the exact legacy representation, if all settings can be represented.
+  pub fn as_legacy(&self) -> Option<CommunityVisibility> {
+    use CommunityVisibility::*;
+    [
+      Public,
+      Unlisted,
+      Private,
+      LocalOnlyPublic,
+      LocalOnlyPrivate,
+      HomeHiddenPublic,
+      HomeHiddenFollowers,
+    ]
+    .into_iter()
+    .find(|visibility| Self::from_legacy(*visibility) == *self)
+  }
+
+  pub fn valid(&self) -> bool {
+    self.access_policy != CommunityAccessPolicy::Private
+      || self.join_policy != CommunityJoinPolicy::Open
+  }
+}
+
+#[cfg(test)]
+mod policy_tests {
+  use super::*;
+
+  #[test]
+  fn legacy_policies_round_trip() {
+    use CommunityVisibility::*;
+    for mode in [
+      Public,
+      Unlisted,
+      Private,
+      LocalOnlyPublic,
+      LocalOnlyPrivate,
+      HomeHiddenPublic,
+      HomeHiddenFollowers,
+    ] {
+      let policy = CommunityPolicy::from_legacy(mode);
+      assert!(policy.valid());
+      assert_eq!(policy.as_legacy(), Some(mode));
+    }
+  }
+
+  #[test]
+  fn non_legacy_policies_cannot_be_round_tripped() {
+    let mut policy = CommunityPolicy::from_legacy(CommunityVisibility::Public);
+    policy.join_policy = CommunityJoinPolicy::Approval;
+    assert!(policy.valid());
+    assert_eq!(policy.as_legacy(), None);
+    policy.access_policy = CommunityAccessPolicy::Private;
+    policy.join_policy = CommunityJoinPolicy::Open;
+    assert!(!policy.valid());
+  }
+
+  #[test]
+  fn legacy_mapping_is_exact_for_all_policy_combinations() {
+    let mut representable = 0;
+    for access_policy in [
+      CommunityAccessPolicy::Public,
+      CommunityAccessPolicy::Unlisted,
+      CommunityAccessPolicy::Private,
+    ] {
+      for join_policy in [
+        CommunityJoinPolicy::Open,
+        CommunityJoinPolicy::Approval,
+        CommunityJoinPolicy::Closed,
+      ] {
+        for require_login in [false, true] {
+          for federated in [false, true] {
+            for directory_visible in [false, true] {
+              for hide_from_aggregate_feeds in [false, true] {
+                let policy = CommunityPolicy {
+                  access_policy,
+                  require_login,
+                  federated,
+                  directory_visible,
+                  hide_from_aggregate_feeds,
+                  join_policy,
+                };
+                assert_eq!(
+                  policy.valid(),
+                  !(access_policy == CommunityAccessPolicy::Private
+                    && join_policy == CommunityJoinPolicy::Open)
+                );
+                if let Some(legacy) = policy.as_legacy() {
+                  assert_eq!(CommunityPolicy::from_legacy(legacy), policy);
+                  assert!(policy.valid());
+                  representable += 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    assert_eq!(representable, 7);
+  }
+}
+
 #[skip_serializing_none]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[cfg_attr(
@@ -100,6 +274,50 @@ pub struct Community {
   pub comment_downvotes: VoteSettings,
   /// The site that owns this local community. NULL for remote communities.
   pub origin_local_site_id: Option<LocalSiteId>,
+  pub access_policy: String,
+  pub require_login: bool,
+  pub federated: bool,
+  pub directory_visible: bool,
+  pub hide_from_aggregate_feeds: bool,
+  pub join_policy: String,
+}
+
+impl Community {
+  pub fn policy(&self) -> Option<CommunityPolicy> {
+    Some(CommunityPolicy {
+      access_policy: match self.access_policy.as_str() {
+        "public" => CommunityAccessPolicy::Public,
+        "unlisted" => CommunityAccessPolicy::Unlisted,
+        "private" => CommunityAccessPolicy::Private,
+        _ => return None,
+      },
+      require_login: self.require_login,
+      federated: self.federated,
+      directory_visible: self.directory_visible,
+      hide_from_aggregate_feeds: self.hide_from_aggregate_feeds,
+      join_policy: match self.join_policy.as_str() {
+        "open" => CommunityJoinPolicy::Open,
+        "approval" => CommunityJoinPolicy::Approval,
+        "closed" => CommunityJoinPolicy::Closed,
+        _ => return None,
+      },
+    })
+  }
+
+  /// Whether this community accepts ActivityPub access and delivery.
+  pub fn can_federate(&self) -> bool {
+    self.federated
+  }
+
+  /// Whether a follow request needs a moderator decision.
+  pub fn requires_follower_approval(&self) -> bool {
+    self.join_policy == "approval"
+  }
+
+  /// Whether content is eligible for anonymous feed and indexing endpoints.
+  pub fn can_view_without_login(&self) -> bool {
+    !self.require_login && self.access_policy == "public"
+  }
 }
 
 #[derive(Debug, Clone, derive_new::new)]
@@ -161,6 +379,18 @@ pub struct CommunityInsertForm {
   pub comment_downvotes: Option<VoteSettings>,
   #[new(default)]
   pub origin_local_site_id: Option<LocalSiteId>,
+  #[new(default)]
+  pub access_policy: Option<String>,
+  #[new(default)]
+  pub require_login: Option<bool>,
+  #[new(default)]
+  pub federated: Option<bool>,
+  #[new(default)]
+  pub directory_visible: Option<bool>,
+  #[new(default)]
+  pub hide_from_aggregate_feeds: Option<bool>,
+  #[new(default)]
+  pub join_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -196,6 +426,12 @@ pub struct CommunityUpsertForm {
   pub comment_upvotes: Option<VoteSettings>,
   pub comment_downvotes: Option<VoteSettings>,
   pub origin_local_site_id: Option<LocalSiteId>,
+  pub access_policy: Option<String>,
+  pub require_login: Option<bool>,
+  pub federated: Option<bool>,
+  pub directory_visible: Option<bool>,
+  pub hide_from_aggregate_feeds: Option<bool>,
+  pub join_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -229,6 +465,12 @@ pub struct CommunityUpdateForm {
   pub post_downvotes: Option<VoteSettings>,
   pub comment_upvotes: Option<VoteSettings>,
   pub comment_downvotes: Option<VoteSettings>,
+  pub access_policy: Option<String>,
+  pub require_login: Option<bool>,
+  pub federated: Option<bool>,
+  pub directory_visible: Option<bool>,
+  pub hide_from_aggregate_feeds: Option<bool>,
+  pub join_policy: Option<String>,
 }
 
 #[skip_serializing_none]

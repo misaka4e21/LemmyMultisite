@@ -9,6 +9,9 @@ use lemmy_api::{
     ban::ban_from_community,
     block::user_block_community,
     follow::follow_community,
+    invitation::{
+      invite_community_member, list_community_invitations, respond_community_invitation,
+    },
     multi_community_follow::follow_multi_community,
     pending_follows::{approve::post_pending_follows_approve, list::get_pending_follows_list},
     random::get_random_community,
@@ -206,6 +209,12 @@ pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
           .route("/random", get().to(get_random_community))
           .route("/list", get().to(list_communities))
           .route("/follow", post().to(follow_community))
+          .route("/invitation", post().to(invite_community_member))
+          .route("/invitation/list", get().to(list_community_invitations))
+          .route(
+            "/invitation/respond",
+            post().to(respond_community_invitation),
+          )
           .route("/report", post().to(create_community_report))
           .route("/report/resolve", put().to(resolve_community_report))
           // Mod Actions

@@ -71,6 +71,7 @@ pub enum SendActivityData {
   },
   UpdateCommunity(Person, Community),
   DeleteCommunity(Person, Community, bool),
+  CommunityFederationTransition(Person, Community, bool),
   RemoveCommunity {
     moderator: Person,
     community: Community,

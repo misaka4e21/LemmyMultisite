@@ -21,7 +21,7 @@ use diesel_async::{AsyncConnection, RunQueryDsl};
 use diesel_uplete::{UpleteCount, uplete};
 use lemmy_db_schema_file::{
   InstanceId, PersonId,
-  enums::{CommunityVisibility, PostNotificationsMode},
+  enums::PostNotificationsMode,
   newtypes::{CommunityId, LocalSiteId, PostId},
   schema::{community, local_user, person, post, post_actions},
 };
@@ -158,12 +158,8 @@ impl Post {
       .filter(post::removed.eq(false))
       .filter(community::removed.eq(false))
       .filter(community::deleted.eq(false))
-      .filter(community::visibility.eq_any([
-        CommunityVisibility::Public,
-        CommunityVisibility::Unlisted,
-        CommunityVisibility::LocalOnlyPublic,
-        CommunityVisibility::HomeHiddenPublic,
-      ]))
+      .filter(community::access_policy.ne("private"))
+      .filter(community::require_login.eq(false))
       .filter(post::published_at.ge(Utc::now().naive_utc() - SITEMAP_DAYS))
       .order(post::published_at.desc())
       .limit(SITEMAP_LIMIT)

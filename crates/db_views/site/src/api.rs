@@ -21,8 +21,8 @@ use lemmy_db_schema::{
 use lemmy_db_schema_file::{
   InstanceId, PersonId,
   enums::{
-    CommentSortType, ImageMode, ListingType, LowBandwidthMode, PostListingMode, PostSortType,
-    RegistrationMode, VoteSettings, VoteShow,
+    CommentSortType, CommunityInvitationPreference, ImageMode, ListingType, LowBandwidthMode,
+    PostListingMode, PostSortType, RegistrationMode, VoteSettings, VoteShow,
   },
   newtypes::{CommunityId, LanguageId, MultiCommunityId, OAuthProviderId, TaglineId},
 };
@@ -560,6 +560,8 @@ pub struct SaveUserSettings {
   /// Hide images and video on first load. `auto` follows device data saver (web treats it as
   /// `never`), `never` shows them, `always` hides them until requested.
   pub low_bandwidth_mode: Option<LowBandwidthMode>,
+  /// Whether administrators may invite or directly add this user to communities.
+  pub community_invitation_preference: Option<CommunityInvitationPreference>,
   /// Sends notifications to your email.
   pub send_notifications_to_email: Option<bool>,
   /// Whether this account is a bot account. Users can hide these accounts easily if they wish.
@@ -875,6 +877,7 @@ pub struct FileListResponse {
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
 pub struct UnreadCountsResponse {
   pub notification_count: i64,
+  pub community_invitation_count: i64,
   pub report_count: Option<i64>,
   pub pending_follow_count: Option<i64>,
   pub registration_application_count: Option<i64>,

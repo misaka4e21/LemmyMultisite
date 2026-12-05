@@ -4,6 +4,7 @@ pub mod comment;
 pub mod comment_report;
 pub mod community;
 pub mod community_community_follow;
+pub mod community_invitation;
 pub mod community_report;
 pub mod community_tag;
 pub mod custom_emoji;

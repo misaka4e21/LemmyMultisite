@@ -235,6 +235,9 @@ impl MultiCommunity {
           .or(community::deleted)
           .is_distinct_from(true),
       )
+      .filter(community::directory_visible.eq(true))
+      .filter(community::federated.eq(true))
+      .filter(community::require_login.eq(false))
       .filter(multi_community::name.eq(multi_name))
       .select(community::ap_id)
       .get_results(conn)

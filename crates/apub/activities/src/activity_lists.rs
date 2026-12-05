@@ -13,7 +13,11 @@ use crate::protocol::{
   create_or_update::{note_wrapper::CreateOrUpdateNoteWrapper, page::CreateOrUpdatePage},
   deletion::{delete::Delete, undo_delete::UndoDelete},
   following::{
-    accept::AcceptFollow, follow::Follow, reject::RejectFollow, undo_follow::UndoFollow,
+    accept::AcceptFollow,
+    follow::Follow,
+    invite::{AcceptInvitation, InviteCommunity, RejectInvitation},
+    reject::RejectFollow,
+    undo_follow::UndoFollow,
   },
   voting::{undo_vote::UndoVote, vote::Vote},
 };
@@ -39,6 +43,9 @@ pub enum SharedInboxActivities {
   Follow(Follow),
   AcceptFollow(AcceptFollow),
   RejectFollow(RejectFollow),
+  InviteCommunity(InviteCommunity),
+  AcceptInvitation(AcceptInvitation),
+  RejectInvitation(RejectInvitation),
   UndoFollow(UndoFollow),
   Report(Report),
   ResolveReport(ResolveReport),
@@ -67,6 +74,27 @@ impl SharedInboxActivities {
         .map(|id| id.inner().clone())
         .collect(),
       RejectFollow(a) => a
+        .to
+        .as_ref()
+        .into_iter()
+        .flat_map(|ids| ids.iter())
+        .map(|id| id.inner().clone())
+        .collect(),
+      InviteCommunity(a) => a
+        .to
+        .as_ref()
+        .into_iter()
+        .flat_map(|ids| ids.iter())
+        .map(|id| id.inner().clone())
+        .collect(),
+      AcceptInvitation(a) => a
+        .to
+        .as_ref()
+        .into_iter()
+        .flat_map(|ids| ids.iter())
+        .map(|id| id.inner().clone())
+        .collect(),
+      RejectInvitation(a) => a
         .to
         .as_ref()
         .into_iter()

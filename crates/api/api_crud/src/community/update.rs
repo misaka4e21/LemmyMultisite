@@ -16,6 +16,7 @@ use lemmy_db_schema::source::{
   community::{Community, CommunityUpdateForm},
   modlog::{Modlog, ModlogInsertForm},
 };
+use lemmy_db_schema_file::enums::CommunityVisibility;
 use lemmy_db_views_community::api::{CommunityResponse, EditCommunity};
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_diesel_utils::{traits::Crud, utils::diesel_string_update};
@@ -78,6 +79,12 @@ pub async fn edit_community(
   if old_community.origin_local_site_id != Some(local_site.id) {
     return Err(LemmyErrorType::NotFound.into());
   }
+  if data.policy.is_some() && data.visibility.is_some()
+    || data.policy.as_ref().is_some_and(|policy| !policy.valid())
+    || data.visibility.is_some() && old_community.policy().and_then(|p| p.as_legacy()).is_none()
+  {
+    return Err(LemmyErrorType::InvalidCommunityPolicy.into());
+  }
   if let Some(name) = &data.name
     && name != &old_community.name
   {
@@ -104,7 +111,23 @@ pub async fn edit_community(
     summary,
     nsfw: data.nsfw,
     posting_restricted_to_mods: data.posting_restricted_to_mods,
-    visibility: data.visibility,
+    visibility: data
+      .policy
+      .as_ref()
+      .map(|p| p.as_legacy().unwrap_or(CommunityVisibility::Private))
+      .or(data.visibility),
+    access_policy: data
+      .policy
+      .as_ref()
+      .map(|p| p.access_policy.as_str().to_owned()),
+    require_login: data.policy.as_ref().map(|p| p.require_login),
+    federated: data.policy.as_ref().map(|p| p.federated),
+    directory_visible: data.policy.as_ref().map(|p| p.directory_visible),
+    hide_from_aggregate_feeds: data.policy.as_ref().map(|p| p.hide_from_aggregate_feeds),
+    join_policy: data
+      .policy
+      .as_ref()
+      .map(|p| p.join_policy.as_str().to_owned()),
     post_upvotes: data.post_upvotes,
     post_downvotes: data.post_downvotes,
     comment_upvotes: data.comment_upvotes,
@@ -127,11 +150,9 @@ pub async fn edit_community(
 
   // If community visibility was changed to a non-federated mode, mark it as deleted on other
   // instances. Also restore it if visibility is changed to a federated mode again.
-  if visibility_changed && !old_community.visibility.can_federate()
-    || !community.visibility.can_federate()
-  {
-    let mark_deleted = !community.visibility.can_federate();
-    let activity = SendActivityData::DeleteCommunity(
+  if old_community.can_federate() != community.can_federate() {
+    let mark_deleted = !community.can_federate();
+    let activity = SendActivityData::CommunityFederationTransition(
       local_user_view.person.clone(),
       community.clone(),
       mark_deleted,

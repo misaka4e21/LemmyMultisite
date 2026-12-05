@@ -88,6 +88,13 @@ pub struct LocalUser {
   pub low_bandwidth_mode: LowBandwidthMode,
   /// The site that owns this account.
   pub local_site_id: LocalSiteId,
+  /// Controls invitations and direct additions to communities.
+  #[serde(default = "default_community_invitation_preference")]
+  pub community_invitation_preference: String,
+}
+
+fn default_community_invitation_preference() -> String {
+  "invitation_only".to_owned()
 }
 
 #[derive(Clone, derive_new::new)]
@@ -167,6 +174,8 @@ pub struct LocalUserInsertForm {
   pub show_media: Option<bool>,
   #[new(default)]
   pub low_bandwidth_mode: Option<LowBandwidthMode>,
+  #[new(default)]
+  pub community_invitation_preference: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -209,4 +218,5 @@ pub struct LocalUserUpdateForm {
   pub default_items_per_page: Option<i32>,
   pub show_media: Option<bool>,
   pub low_bandwidth_mode: Option<LowBandwidthMode>,
+  pub community_invitation_preference: Option<String>,
 }

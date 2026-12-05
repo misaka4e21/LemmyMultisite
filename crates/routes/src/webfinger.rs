@@ -69,7 +69,7 @@ async fn get_webfinger_response(
     .ok()
     .flatten()
     .and_then(|c| {
-      c.visibility.can_federate().then(|| {
+      c.can_federate().then(|| {
         let id: Url = c.ap_id.into();
         id
       })

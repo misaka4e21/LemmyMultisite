@@ -173,6 +173,28 @@ pub enum CommunityVisibility {
   HomeHiddenFollowers,
 }
 
+/// A user's consent policy for being added to communities.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(export))]
+pub enum CommunityInvitationPreference {
+  AllowAdditions,
+  #[default]
+  InvitationOnly,
+  RejectAll,
+}
+
+impl CommunityInvitationPreference {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::AllowAdditions => "allow_additions",
+      Self::InvitationOnly => "invitation_only",
+      Self::RejectAll => "reject_all",
+    }
+  }
+}
+
 impl CommunityVisibility {
   pub fn requires_follower_approval(&self) -> bool {
     matches!(self, Self::Private | Self::HomeHiddenFollowers)

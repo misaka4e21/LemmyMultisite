@@ -1272,6 +1272,94 @@ async fn post_listings_hidden_community(data: &mut Data) -> LemmyResult<()> {
 #[test_context(Data)]
 #[tokio::test]
 #[serial]
+async fn independent_policy_controls_feed_and_login(data: &mut Data) -> LemmyResult<()> {
+  let pool = &data.pool();
+  let pool = &mut pool.into();
+  Community::update(
+    pool,
+    data.community.id,
+    &CommunityUpdateForm {
+      access_policy: Some("unlisted".into()),
+      require_login: Some(true),
+      directory_visible: Some(false),
+      ..Default::default()
+    },
+  )
+  .await?;
+
+  assert!(
+    PostView::read(pool, data.post.id, None, data.instance.id, false)
+      .await
+      .is_err()
+  );
+  assert!(
+    PostView::read(
+      pool,
+      data.post.id,
+      Some(&data.tegan.local_user),
+      data.instance.id,
+      false
+    )
+    .await
+    .is_ok()
+  );
+  let list = |kind| PostQuery {
+    listing_type: Some(kind),
+    ..data.default_post_query()
+  };
+  assert!(
+    !list(ListingType::All)
+      .list(pool, &data.site, &data.local_site)
+      .await?
+      .iter()
+      .any(|p| p.post.id == data.post.id)
+  );
+
+  CommunityActions::follow(
+    pool,
+    &CommunityFollowerForm::new(
+      data.community.id,
+      data.tegan.person.id,
+      CommunityFollowerState::Accepted,
+    ),
+  )
+  .await?;
+  assert!(
+    list(ListingType::All)
+      .list(pool, &data.site, &data.local_site)
+      .await?
+      .iter()
+      .any(|p| p.post.id == data.post.id)
+  );
+  Community::update(
+    pool,
+    data.community.id,
+    &CommunityUpdateForm {
+      hide_from_aggregate_feeds: Some(true),
+      ..Default::default()
+    },
+  )
+  .await?;
+  assert!(
+    !list(ListingType::All)
+      .list(pool, &data.site, &data.local_site)
+      .await?
+      .iter()
+      .any(|p| p.post.id == data.post.id)
+  );
+  assert!(
+    list(ListingType::Subscribed)
+      .list(pool, &data.site, &data.local_site)
+      .await?
+      .iter()
+      .any(|p| p.post.id == data.post.id)
+  );
+  Ok(())
+}
+
+#[test_context(Data)]
+#[tokio::test]
+#[serial]
 async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()> {
   let pool = &data.pool();
   let pool = &mut pool.into();

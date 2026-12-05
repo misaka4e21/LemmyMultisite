@@ -55,15 +55,21 @@ pub(crate) async fn send_activity_in_community(
   context: &Data<LemmyContext>,
 ) -> LemmyResult<()> {
   // If community is local only, don't send anything out
-  if !community.visibility.can_federate() {
+  if !community.can_federate() {
     return Ok(());
   }
 
-  // send to any users which are mentioned or affected directly
-  let mut inboxes = extra_inboxes;
+  let restricted = community.require_login || community.access_policy == "private";
+  // Content must not be sent to arbitrary mentions or the author's followers when the
+  // community limits its audience. Moderation actions may still target affected users.
+  let mut inboxes = if restricted && !is_mod_action {
+    ActivitySendTargets::empty()
+  } else {
+    extra_inboxes
+  };
 
   // send to user followers
-  if !is_mod_action {
+  if !is_mod_action && !restricted {
     inboxes.add_inboxes(PersonActions::follower_inboxes(&mut context.pool(), actor.id).await?);
   }
 
@@ -75,7 +81,7 @@ pub(crate) async fn send_activity_in_community(
     inboxes.add_inbox(community.shared_inbox_or_inbox());
   }
 
-  send_lemmy_activity(context, activity.clone(), actor, inboxes, false).await?;
+  send_lemmy_activity(context, activity.clone(), actor, inboxes, restricted).await?;
   Ok(())
 }
 

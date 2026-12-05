@@ -23,9 +23,11 @@ use diesel::{
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use diesel_uplete::{UpleteCount, uplete};
+#[cfg(test)]
+use lemmy_db_schema_file::enums::CommunityVisibility;
 use lemmy_db_schema_file::{
   PersonId,
-  enums::{CommunityFollowerState, CommunityNotificationsMode, CommunityVisibility, ListingType},
+  enums::{CommunityFollowerState, CommunityNotificationsMode, ListingType},
   newtypes::{CommunityId, LocalSiteId},
   schema::{comment, community, community_actions, instance, local_site, local_user, post},
 };
@@ -177,6 +179,59 @@ impl Community {
 }
 
 impl CommunityActions {
+  /// Follow without replacing an accepted membership if approval races this request.
+  pub async fn follow_preserving_accepted(
+    pool: &mut DbPool<'_>,
+    form: &CommunityFollowerForm,
+  ) -> LemmyResult<Self> {
+    let conn = &mut get_conn(pool).await?;
+    let upsert = insert_into(community_actions::table)
+      .values(form)
+      .on_conflict((
+        community_actions::community_id,
+        community_actions::person_id,
+      ))
+      .do_update()
+      .set(form);
+    let changed = diesel::query_dsl::methods::FilterDsl::filter(
+      upsert,
+      community_actions::follow_state
+        .is_null()
+        .or(community_actions::follow_state.ne(CommunityFollowerState::Accepted)),
+    )
+    .returning(Self::as_select())
+    .get_result::<Self>(conn)
+    .await
+    .optional()?;
+    match changed {
+      Some(actions) => Ok(actions),
+      None => Ok(
+        community_actions::table
+          .find((form.person_id, form.community_id))
+          .select(Self::as_select())
+          .first(conn)
+          .await?,
+      ),
+    }
+  }
+
+  pub async fn is_accepted_follower(
+    pool: &mut DbPool<'_>,
+    community_id: CommunityId,
+    person_id: PersonId,
+  ) -> LemmyResult<bool> {
+    let conn = &mut get_conn(pool).await?;
+    Ok(
+      select(exists(
+        community_actions::table
+          .find((person_id, community_id))
+          .filter(community_actions::follow_state.eq(CommunityFollowerState::Accepted)),
+      ))
+      .get_result(conn)
+      .await?,
+    )
+  }
+
   pub async fn join(pool: &mut DbPool<'_>, form: &CommunityModeratorForm) -> LemmyResult<Self> {
     let conn = &mut get_conn(pool).await?;
     insert_into(community_actions::table)
@@ -314,12 +369,9 @@ impl Community {
 
     let try_pick = || {
       let mut query = community::table
-        .filter(not(community::deleted.or(community::removed).or(
-          community::visibility.eq_any([
-            CommunityVisibility::Private,
-            CommunityVisibility::HomeHiddenFollowers,
-          ]),
-        )))
+        .filter(not(community::deleted.or(community::removed)))
+        .filter(community::access_policy.ne("private"))
+        .filter(community::directory_visible.eq(true))
         .order(community::random_number.asc())
         .select(community::id)
         .into_boxed();
@@ -799,6 +851,7 @@ mod tests {
       person::{Person, PersonInsertForm},
       post::{Post, PostInsertForm},
     },
+    test_data::TestData,
     traits::{Bannable, Followable},
     utils::RANK_DEFAULT,
   };
@@ -806,6 +859,53 @@ mod tests {
   use lemmy_utils::error::LemmyResult;
   use pretty_assertions::assert_eq;
   use serial_test::serial;
+
+  #[tokio::test]
+  #[serial]
+  async fn concurrent_follow_and_approval_preserve_membership() -> LemmyResult<()> {
+    let pool = build_db_pool_for_tests();
+    let mut db = (&pool).into();
+    let data = TestData::create(&mut db).await?;
+    let community = Community::create(
+      &mut db,
+      &CommunityInsertForm {
+        origin_local_site_id: Some(data.local_site.id),
+        ..CommunityInsertForm::new(data.instance.id, "follow_race".into(), "key".into())
+      },
+    )
+    .await?;
+    let form = CommunityFollowerForm::new(
+      community.id,
+      data.person.id,
+      CommunityFollowerState::ApprovalRequired,
+    );
+    for _ in 0..20 {
+      CommunityActions::follow(&mut db, &form).await?;
+      let mut follow_db = (&pool).into();
+      let mut approve_db = (&pool).into();
+      let (follow, approval) = tokio::join!(
+        CommunityActions::follow_preserving_accepted(&mut follow_db, &form),
+        CommunityActions::approve_private_community_follower(
+          &mut approve_db,
+          community.id,
+          data.person.id,
+          data.person.id,
+          CommunityFollowerState::Accepted
+        )
+      );
+      follow?;
+      approval?;
+      assert_eq!(
+        CommunityActions::read(&mut db, community.id, data.person.id)
+          .await?
+          .follow_state,
+        Some(CommunityFollowerState::Accepted)
+      );
+    }
+    Community::delete(&mut db, community.id).await?;
+    data.delete(&mut db).await?;
+    Ok(())
+  }
 
   #[tokio::test]
   #[serial]
@@ -851,6 +951,12 @@ mod tests {
       posting_restricted_to_mods: false,
       instance_id: inserted_instance.id,
       visibility: CommunityVisibility::Public,
+      access_policy: "public".into(),
+      require_login: false,
+      federated: true,
+      directory_visible: true,
+      hide_from_aggregate_feeds: false,
+      join_policy: "open".into(),
       random_number: inserted_community.random_number,
       subscribers: 1,
       posts: 0,

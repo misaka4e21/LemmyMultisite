@@ -80,6 +80,7 @@ pub enum LemmyErrorType {
   LocalSiteNotSetup,
   InvalidEmailAddress(String),
   InvalidName,
+  InvalidCommunityPolicy,
   InvalidCodeVerifier,
   InvalidDisplayName,
   InvalidMatrixId,

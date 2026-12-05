@@ -49,7 +49,7 @@ impl CommunityFollowerView {
       // local-person+remote-community or remote-person+local-community
       .filter(not(person::local))
       .filter(community_actions::followed_at.gt(published_since.naive_utc()))
-      .filter(filter_is_subscribed())
+      .filter(community_actions::follow_state.eq(CommunityFollowerState::Accepted))
       .select((community::id, person::inbox_url))
       .distinct() // only need each community_id, inbox combination once
       .load::<(CommunityId, DbUrl)>(conn)
@@ -167,7 +167,20 @@ mod tests {
     );
     CommunityActions::follow(pool, &follower_form).await?;
 
+    // A pending follow also does not authorize delivery to the remote inbox.
+    follower_form.follow_state = CommunityFollowerState::Pending;
+    CommunityActions::follow(pool, &follower_form).await?;
+    let inboxes = CommunityFollowerView::get_instance_followed_community_inboxes(
+      pool,
+      remote_instance.id,
+      Utc::now() - TimeDelta::days(1),
+    )
+    .await?;
+    assert!(inboxes.is_empty());
+
     // pending follow excluded
+    follower_form.follow_state = CommunityFollowerState::ApprovalRequired;
+    CommunityActions::follow(pool, &follower_form).await?;
     let inboxes = CommunityFollowerView::get_instance_followed_community_inboxes(
       pool,
       remote_instance.id,

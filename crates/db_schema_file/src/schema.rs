@@ -191,6 +191,12 @@ diesel::table! {
         comment_upvotes -> VoteSettingsEnum,
         comment_downvotes -> VoteSettingsEnum,
         origin_local_site_id -> Nullable<Int4>,
+        access_policy -> Text,
+        require_login -> Bool,
+        federated -> Bool,
+        directory_visible -> Bool,
+        hide_from_aggregate_feeds -> Bool,
+        join_policy -> Text,
     }
 }
 
@@ -219,6 +225,19 @@ diesel::table! {
         target_id -> Int4,
         community_id -> Int4,
         published_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    community_invitation (id) {
+        id -> Int4,
+        community_id -> Int4,
+        recipient_id -> Int4,
+        issuer_id -> Nullable<Int4>,
+        activity_id -> Nullable<Text>,
+        status -> Text,
+        published_at -> Timestamptz,
+        updated_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -614,6 +633,7 @@ diesel::table! {
         show_media -> Bool,
         low_bandwidth_mode -> LowBandwidthModeEnum,
         local_site_id -> Int4,
+        community_invitation_preference -> Text,
     }
 }
 
@@ -1243,6 +1263,7 @@ diesel::joinable!(comment_report -> comment (comment_id));
 diesel::joinable!(community -> instance (instance_id));
 diesel::joinable!(community -> local_site (origin_local_site_id));
 diesel::joinable!(community_actions -> community (community_id));
+diesel::joinable!(community_invitation -> community (community_id));
 diesel::joinable!(community_language -> community (community_id));
 diesel::joinable!(community_language -> language (language_id));
 diesel::joinable!(community_report -> community (community_id));
@@ -1341,6 +1362,7 @@ diesel::allow_tables_to_appear_in_same_query!(
   comment_site,
   community,
   community_actions,
+  community_invitation,
   community_language,
   community_report,
   community_site,

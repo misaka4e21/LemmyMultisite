@@ -74,7 +74,7 @@ pub async fn add_mod_to_community(
 
         // If it's a private community and there is open follow request from the new mod,
         // auto-approve it
-        if community.visibility.requires_follower_approval() {
+        if community.requires_follower_approval() {
           let actions =
             CommunityActions::read(&mut conn.into(), tx_data.community_id, tx_data.person_id)
               .await?;

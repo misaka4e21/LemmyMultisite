@@ -19,7 +19,7 @@ use lemmy_db_schema::{
 };
 use lemmy_db_schema_file::{
   PersonId,
-  enums::{CommunityVisibility, ListingType},
+  enums::{CommunityFollowerState, ListingType},
   joins::{
     my_community_actions_join, my_instance_communities_actions_join, my_local_user_admin_join,
     my_multi_community_follower_join,
@@ -72,7 +72,7 @@ impl CommunityView {
       .select(Self::as_select())
       .into_boxed();
     if my_local_user.is_none() {
-      query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
+      query = query.filter(community::require_login.eq(false));
     }
 
     // Hide deleted and removed for non-admins or mods
@@ -151,6 +151,12 @@ impl CommunityQuery<'_> {
       .limit(limit)
       .into_boxed();
 
+    query = query.filter(
+      community::directory_visible
+        .eq(true)
+        .or(community_actions::follow_state.eq(Some(CommunityFollowerState::Accepted))),
+    );
+
     // Hide deleted and removed for non-admins
     let is_admin = self.local_user.map(|l| l.admin).unwrap_or_default();
     if !is_admin {
@@ -164,7 +170,7 @@ impl CommunityQuery<'_> {
         )));
     }
     if self.local_user.is_none() {
-      query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
+      query = query.filter(community::require_login.eq(false));
     }
 
     if let Some(listing_type) = self.listing_type {
@@ -435,6 +441,7 @@ mod tests {
   };
   use lemmy_db_schema::{
     CommunitySortType, assert_length,
+    impls::presence::ensure_community_site,
     source::{
       community::{
         Community, CommunityActions, CommunityFollowerForm, CommunityInsertForm,
@@ -710,6 +717,61 @@ mod tests {
     .await;
     assert!(authenticated_community.is_ok());
 
+    cleanup(data, pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn hidden_directory_entries_remain_directly_accessible() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = init_data(pool).await?;
+    let community = &data.communities[0];
+    ensure_community_site(pool, data.local_site.id, community.id).await?;
+    MultiCommunity::update_entries(pool, data.multi_1.id, &vec![community.id]).await?;
+    Community::update(
+      pool,
+      community.id,
+      &CommunityUpdateForm {
+        directory_visible: Some(false),
+        ..Default::default()
+      },
+    )
+    .await?;
+    for multi_community_id in [None, Some(data.multi_1.id)] {
+      let listed = CommunityQuery {
+        local_user: Some(&data.local_user),
+        multi_community_id,
+        ..Default::default()
+      }
+      .list(pool, &data.site, &data.local_site)
+      .await?;
+      assert!(!listed.iter().any(|c| c.community.id == community.id));
+    }
+    assert!(
+      CommunityView::read(pool, community.id, None, false, data.local_site.id)
+        .await
+        .is_ok()
+    );
+    CommunityActions::follow(
+      pool,
+      &CommunityFollowerForm::new(
+        community.id,
+        data.local_user.person_id,
+        CommunityFollowerState::Accepted,
+      ),
+    )
+    .await?;
+    for multi_community_id in [None, Some(data.multi_1.id)] {
+      let listed = CommunityQuery {
+        local_user: Some(&data.local_user),
+        multi_community_id,
+        ..Default::default()
+      }
+      .list(pool, &data.site, &data.local_site)
+      .await?;
+      assert!(listed.iter().any(|c| c.community.id == community.id));
+    }
     cleanup(data, pool).await
   }
 

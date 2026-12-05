@@ -5,6 +5,7 @@ use lemmy_api_utils::{
   tenant::TenantContext,
   utils::{check_community_mod_of_any_or_admin_action, is_admin},
 };
+use lemmy_db_schema::source::community_invitation::CommunityInvitation;
 use lemmy_db_views_community_follower_approval::PendingFollowerView;
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_notification::NotificationView;
@@ -23,6 +24,9 @@ pub async fn get_unread_counts(
 
   let notification_count =
     NotificationView::get_unread_count(&mut context.pool(), person, show_bot_accounts).await?;
+  let community_invitation_count =
+    CommunityInvitation::count_pending(&mut context.pool(), person.id, tenant.local_site().id)
+      .await?;
 
   // Community mods get additional counts for reports and pending follows for private communities.
   let (report_count, pending_follow_count) =
@@ -59,6 +63,7 @@ pub async fn get_unread_counts(
 
   Ok(Json(UnreadCountsResponse {
     notification_count,
+    community_invitation_count,
     report_count,
     pending_follow_count,
     registration_application_count,

@@ -51,6 +51,7 @@ import {
   EditCommunity,
   FollowMultiCommunity,
   GetPosts,
+  LemmyHttp,
   LemmyError,
   ReportCombinedView,
   ResolveCommunityReport,
@@ -74,6 +75,159 @@ test("Create community", async () => {
   const searchShort = `!${prevName}@lemmy-alpha:8541`;
   const betaCommunity = await resolveCommunity(beta, searchShort);
   assertCommunityFederation(betaCommunity, communityRes.community_view);
+});
+
+test("Independent community policy controls visibility and legacy updates", async () => {
+  const name = randomString(10);
+  const policy = {
+    access_policy: "public" as const,
+    require_login: true,
+    federated: false,
+    directory_visible: false,
+    hide_from_aggregate_feeds: true,
+    join_policy: "approval" as const,
+  };
+  const createForm = { name, title: name, policy };
+  const created = await alpha.createCommunity(createForm).then(expectSuccess);
+  const id = created.community_view.community.id;
+  const viewer = await registerUser(alpha, alphaUrl);
+
+  const directory = await viewer
+    .listCommunities({ search_term: name })
+    .then(expectSuccess);
+  expect(directory.items.some(c => c.community.id === id)).toBe(false);
+  const direct = await getCommunity(viewer, id).then(expectSuccess);
+  expect(direct.community_view.community.id).toBe(id);
+
+  const anonymous = new LemmyHttp(alphaUrl);
+  await getCommunity(anonymous, id).then(expectFailure);
+  await editCommunity(alpha, { community_id: id, visibility: "public" }).then(
+    expectFailure,
+  );
+
+  const invalid = {
+    ...policy,
+    access_policy: "private" as const,
+    join_policy: "open" as const,
+  };
+  const invalidForm = { community_id: id, policy: invalid };
+  await alpha.editCommunity(invalidForm).then(expectFailure);
+  await deleteCommunity(alpha, true, id).then(expectSuccess);
+});
+
+test("Closed community invitations respect recipient preferences", async () => {
+  type Invitation = { id: number };
+  type InvitationResult = { invitation: Invitation | null; added: boolean };
+  const name = randomString(10);
+  const form = {
+    name,
+    title: name,
+    policy: {
+      access_policy: "private",
+      require_login: false,
+      federated: false,
+      directory_visible: true,
+      hide_from_aggregate_feeds: false,
+      join_policy: "closed",
+    },
+  };
+  const community = (await alpha.createCommunity(form).then(expectSuccess))
+    .community_view.community;
+  const recipient = await registerUser(alpha, alphaUrl);
+  const person = (await getMyUser(recipient).then(expectSuccess))
+    .local_user_view.person;
+  await recipient
+    .followCommunity({ community_id: community.id, follow: true })
+    .then(expectFailure);
+
+  const invite = (add_directly: boolean) =>
+    alpha.wrapper<
+      { community_id: number; person_id: number; add_directly: boolean },
+      InvitationResult
+    >(
+      "POST" as never,
+      "/community/invitation",
+      { community_id: community.id, person_id: person.id, add_directly },
+      undefined,
+    );
+  await invite(true).then(expectFailure);
+  const sent = await invite(false).then(expectSuccess);
+  expect(sent.invitation).not.toBeNull();
+  const counts = await recipient.getUnreadCounts().then(expectSuccess);
+  expect(
+    (counts as typeof counts & { community_invitation_count: number })
+      .community_invitation_count,
+  ).toBe(1);
+  const invitation_id = sent.invitation!.id;
+  const respond = () =>
+    recipient.wrapper<
+      { invitation_id: number; accept: boolean },
+      InvitationResult
+    >(
+      "POST" as never,
+      "/community/invitation/respond",
+      { invitation_id, accept: true },
+      undefined,
+    );
+  const rejectAll = {
+    show_nsfw: true,
+    community_invitation_preference: "reject_all" as const,
+  };
+  await recipient.saveUserSettings(rejectAll).then(expectSuccess);
+  await respond().then(expectFailure);
+  const invitationsOnly = {
+    show_nsfw: true,
+    community_invitation_preference: "invitation_only" as const,
+  };
+  await recipient.saveUserSettings(invitationsOnly).then(expectSuccess);
+  expect((await respond().then(expectSuccess)).added).toBe(true);
+  const afterCounts = await recipient.getUnreadCounts().then(expectSuccess);
+  expect(
+    (afterCounts as typeof afterCounts & { community_invitation_count: number })
+      .community_invitation_count,
+  ).toBe(0);
+  expect(
+    (await getCommunity(recipient, community.id).then(expectSuccess))
+      .community_view.community_actions?.follow_state,
+  ).toBe("accepted");
+
+  const secondRecipient = await registerUser(alpha, alphaUrl);
+  const secondPerson = (await getMyUser(secondRecipient).then(expectSuccess))
+    .local_user_view.person;
+  const directForm = {
+    community_id: community.id,
+    person_id: secondPerson.id,
+    add_directly: true,
+  };
+  await recipient
+    .wrapper<
+      typeof directForm,
+      InvitationResult
+    >("POST" as never, "/community/invitation", directForm, undefined)
+    .then(expectFailure);
+  await alpha
+    .wrapper<
+      typeof directForm,
+      InvitationResult
+    >("POST" as never, "/community/invitation", directForm, undefined)
+    .then(expectFailure);
+  const allowDirect = {
+    show_nsfw: true,
+    community_invitation_preference: "allow_additions" as const,
+  };
+  await secondRecipient.saveUserSettings(allowDirect).then(expectSuccess);
+  const added = await alpha
+    .wrapper<
+      typeof directForm,
+      InvitationResult
+    >("POST" as never, "/community/invitation", directForm, undefined)
+    .then(expectSuccess);
+  expect(added.added).toBe(true);
+  expect(
+    (await getCommunity(secondRecipient, community.id).then(expectSuccess))
+      .community_view.community_actions?.follow_state,
+  ).toBe("accepted");
+  await deleteCommunity(alpha, true, community.id).then(expectSuccess);
 });
 
 test("Delete community", async () => {

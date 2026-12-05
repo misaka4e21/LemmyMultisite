@@ -114,7 +114,8 @@ impl AnnounceActivity {
   ) -> LemmyResult<()> {
     let announce = AnnounceActivity::new(object.clone(), community, None, context)?;
     let inboxes = ActivitySendTargets::to_local_community_followers(community.id);
-    send_lemmy_activity(context, announce, community, inboxes.clone(), false).await?;
+    let restricted = community.require_login || community.access_policy == "private";
+    send_lemmy_activity(context, announce, community, inboxes.clone(), restricted).await?;
 
     // Pleroma and Mastodon can't handle activities like Announce/Create/Page. So for
     // compatibility, we also send Announce/Page so that they can follow Lemmy communities.
@@ -131,7 +132,7 @@ impl AnnounceActivity {
           .clone(),
       };
       let announce_compat = AnnounceActivity::new(announcable_page, community, None, context)?;
-      send_lemmy_activity(context, announce_compat, community, inboxes, false).await?;
+      send_lemmy_activity(context, announce_compat, community, inboxes, restricted).await?;
     }
     Ok(())
   }
@@ -204,7 +205,7 @@ async fn can_accept_activity_in_community(
 ) -> LemmyResult<()> {
   if let Some(community) = community {
     // Local only community can't federate
-    if !community.visibility.can_federate() {
+    if !community.can_federate() {
       return Err(LemmyErrorType::NotFound.into());
     }
     if !community.local {

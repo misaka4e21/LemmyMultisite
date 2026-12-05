@@ -37,7 +37,6 @@ use lemmy_db_schema::source::{
   post::{Post, PostUpdateForm},
   private_message::{PrivateMessage as DbPrivateMessage, PrivateMessageUpdateForm},
 };
-use lemmy_db_schema_file::enums::CommunityVisibility;
 use lemmy_db_views_site::api::DeleteUserForm;
 use lemmy_diesel_utils::traits::Crud;
 use lemmy_utils::{error::LemmyResult, spawn_try_task};
@@ -59,7 +58,7 @@ pub(crate) async fn send_apub_delete_in_community(
   context: &Data<LemmyContext>,
 ) -> LemmyResult<()> {
   // Bypass visibility check for sending this activity type
-  community.visibility = CommunityVisibility::Public;
+  community.access_policy = "public".to_owned();
 
   let actor = ApubPerson::from(actor);
   let is_mod_action = reason.is_some();

@@ -31,7 +31,7 @@ use lemmy_db_schema::{
 };
 use lemmy_db_schema_file::{
   InstanceId, PersonId,
-  enums::{CommunityVisibility, ImageMode, ListingType, PostSortType},
+  enums::{ImageMode, ListingType, PostSortType},
   joins::{
     creator_community_actions_join, creator_community_instance_actions_join,
     creator_home_instance_actions_join, creator_local_instance_actions_join,
@@ -239,7 +239,7 @@ impl PostView {
       .into_boxed();
 
     if my_local_user.is_none() {
-      query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
+      query = query.filter(community::require_login.eq(false));
     }
 
     // Only the creator can see their own unpublished scheduled posts.
@@ -612,7 +612,7 @@ impl PostQuery<'_> {
         .filter(post::removed.eq(false));
     }
     if self.local_user.is_none() {
-      query = query.filter(community::visibility.ne(CommunityVisibility::LocalOnlyPrivate));
+      query = query.filter(community::require_login.eq(false));
     }
 
     // The search term

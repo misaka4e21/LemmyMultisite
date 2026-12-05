@@ -15,14 +15,18 @@ use either::Either;
 use lemmy_api_utils::{context::LemmyContext, plugins::plugin_hook_after};
 use lemmy_apub_activities::activity_lists::SharedInboxActivities;
 use lemmy_apub_objects::objects::{SiteOrMultiOrCommunityOrUser, UserOrCommunity};
-use lemmy_db_schema::source::{
-  activity::{ReceivedActivity, SentActivity},
-  community::Community,
-  instance::Instance,
-  local_site::LocalSite,
+use lemmy_db_schema::{
+  source::{
+    activity::{ReceivedActivity, SentActivity},
+    community::Community,
+    instance::Instance,
+    local_site::LocalSite,
+  },
+  traits::ApubActor,
 };
-use lemmy_db_schema_file::{InstanceId, enums::CommunityVisibility};
+use lemmy_db_schema_file::InstanceId;
 use lemmy_db_views_community_follower_approval::PendingFollowerView;
+use lemmy_diesel_utils::traits::Crud;
 use lemmy_utils::{
   FEDERATION_CONTEXT,
   error::{LemmyErrorExt, LemmyErrorType, LemmyResult, UntranslatedError},
@@ -175,8 +179,22 @@ async fn get_activity(
   ))?
   .into();
   let activity = SentActivity::read_from_apub_id(&mut context.pool(), &activity_id).await?;
+  if activity.sensitive {
+    return Ok(HttpResponse::Forbidden().finish());
+  }
 
-  let sensitive = activity.sensitive;
+  // An activity may have been public when queued, then its community became restricted.
+  let community = if let Some(id) = activity.send_community_followers_of {
+    Some(Community::read(&mut context.pool(), id).await?)
+  } else if let Some(audience) = activity.data.get("audience").and_then(|v| v.as_str())
+    && let Ok(url) = Url::parse(audience)
+  {
+    Community::read_from_apub_id(&mut context.pool(), &url.into()).await?
+  } else {
+    None
+  };
+  let sensitive =
+    community.is_some_and(|c| c.require_login || c.access_policy == "private" || !c.can_federate());
   if sensitive {
     Ok(HttpResponse::Forbidden().finish())
   } else {
@@ -185,9 +203,19 @@ async fn get_activity(
 }
 
 /// Ensure that the community is public and not removed/deleted.
-fn check_community_fetchable(community: &Community) -> LemmyResult<()> {
-  if !community.visibility.can_federate() {
+async fn check_community_fetchable(
+  community: &Community,
+  request: &HttpRequest,
+  context: &Data<LemmyContext>,
+) -> LemmyResult<()> {
+  if !community.can_federate() {
     return Err(LemmyErrorType::NotFound.into());
+  }
+  if community.require_login {
+    let signer = signing_actor::<SiteOrMultiOrCommunityOrUser>(request, None, context).await?;
+    if !matches!(signer, Either::Right(Either::Left(_))) {
+      return Err(LemmyErrorType::NotFound.into());
+    }
   }
   Ok(())
 }
@@ -198,10 +226,10 @@ async fn check_community_content_fetchable(
   request: &HttpRequest,
   context: &Data<LemmyContext>,
 ) -> LemmyResult<()> {
-  use CommunityVisibility::*;
-  match community.visibility {
-    Public | Unlisted => Ok(()),
-    Private => {
+  check_community_fetchable(community, request, context).await?;
+  match community.access_policy.as_str() {
+    "public" | "unlisted" => Ok(()),
+    "private" => {
       let signing_actor =
         signing_actor::<SiteOrMultiOrCommunityOrUser>(request, None, context).await?;
       if community.local {
@@ -227,10 +255,7 @@ async fn check_community_content_fetchable(
         Err(LemmyErrorType::NotFound.into())
       }
     }
-    // These modes are available on this instance only. They must never expose community content
-    // through ActivityPub, even if a remote caller signs as a follower.
-    HomeHiddenPublic | HomeHiddenFollowers => Err(LemmyErrorType::NotFound.into()),
-    LocalOnlyPublic | LocalOnlyPrivate => Err(LemmyErrorType::NotFound.into()),
+    _ => Err(LemmyErrorType::NotFound.into()),
   }
 }
 

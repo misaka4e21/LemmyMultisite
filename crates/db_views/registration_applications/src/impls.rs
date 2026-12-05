@@ -300,6 +300,7 @@ mod tests {
         invited_by_local_user_id: sara_local_user.invited_by_local_user_id,
         low_bandwidth_mode: sara_local_user.low_bandwidth_mode,
         local_site_id: sara_local_user.local_site_id,
+        community_invitation_preference: sara_local_user.community_invitation_preference.clone(),
       },
       creator: Person {
         id: sara_person.id,

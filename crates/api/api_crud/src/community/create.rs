@@ -21,7 +21,7 @@ use lemmy_db_schema::{
   },
   traits::{ApubActor, Followable},
 };
-use lemmy_db_schema_file::enums::CommunityFollowerState;
+use lemmy_db_schema_file::enums::{CommunityFollowerState, CommunityVisibility};
 use lemmy_db_views_community::api::{CommunityResponse, CreateCommunity};
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_site::SiteView;
@@ -43,6 +43,11 @@ pub async fn create_community(
   tenant: TenantContext,
 ) -> LemmyResult<Json<CommunityResponse>> {
   check_local_user_banned_or_deleted(&local_user_view)?;
+  if data.policy.is_some() && data.visibility.is_some()
+    || data.policy.as_ref().is_some_and(|policy| !policy.valid())
+  {
+    return Err(LemmyErrorType::InvalidCommunityPolicy.into());
+  }
   let SiteView {
     site, local_site, ..
   } = tenant.site_view.clone();
@@ -105,7 +110,23 @@ pub async fn create_community(
     moderators_url: Some(generate_moderators_url(&ap_id)?),
     featured_url: Some(generate_featured_url(&ap_id)?),
     posting_restricted_to_mods: data.posting_restricted_to_mods,
-    visibility: data.visibility,
+    visibility: data
+      .policy
+      .as_ref()
+      .map(|p| p.as_legacy().unwrap_or(CommunityVisibility::Private))
+      .or(data.visibility),
+    access_policy: data
+      .policy
+      .as_ref()
+      .map(|p| p.access_policy.as_str().to_owned()),
+    require_login: data.policy.as_ref().map(|p| p.require_login),
+    federated: data.policy.as_ref().map(|p| p.federated),
+    directory_visible: data.policy.as_ref().map(|p| p.directory_visible),
+    hide_from_aggregate_feeds: data.policy.as_ref().map(|p| p.hide_from_aggregate_feeds),
+    join_policy: data
+      .policy
+      .as_ref()
+      .map(|p| p.join_policy.as_str().to_owned()),
     post_upvotes: Some(data.post_upvotes.unwrap_or(local_site.default_post_upvotes)),
     post_downvotes: Some(
       data

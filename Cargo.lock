@@ -4141,7 +4141,6 @@ dependencies = [
  "lemmy_db_schema_file",
  "lemmy_diesel_utils",
  "lemmy_utils 1.0.0-beta.3",
- "moka",
  "pbkdf2",
  "pretty_assertions",
  "serde",
@@ -4235,6 +4234,7 @@ dependencies = [
  "serial_test",
  "tokio",
  "ts-rs",
+ "url",
 ]
 
 [[package]]

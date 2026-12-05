@@ -25,7 +25,7 @@ use lemmy_db_views_community_moderator::CommunityPersonBanView;
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::connection::DbPool;
 use lemmy_utils::{
-  CACHE_DURATION_FEDERATION,
+  CACHE_DURATION_LONG, cache_duration,
   error::{LemmyErrorType, LemmyResult, UntranslatedError},
 };
 use moka::future::Cache;
@@ -62,7 +62,7 @@ pub fn read_from_string_or_source_opt(
     .map(|content| read_from_string_or_source(content, media_type, source))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct LocalSiteData {
   local_site: Option<LocalSite>,
   allowed_instances: Vec<Instance>,
@@ -80,7 +80,7 @@ pub async fn local_site_data_cached(
   static CACHE: LazyLock<Cache<LocalSiteId, Arc<LocalSiteData>>> = LazyLock::new(|| {
     Cache::builder()
       .max_capacity(100)
-      .time_to_live(CACHE_DURATION_FEDERATION)
+      .time_to_live(cache_duration(CACHE_DURATION_LONG))
       .build()
   });
   if let Some(data) = CACHE.get(&local_site_id).await {

@@ -28,6 +28,7 @@ pub async fn mod_edit_post(
   local_user_view: LocalUserView,
   tenant: TenantContext,
 ) -> LemmyResult<Json<PostResponse>> {
+  let pool = &mut context.pool();
   let local_site = tenant.local_site().clone();
   let local_instance_id = local_user_view.person.instance_id;
 
@@ -35,7 +36,7 @@ pub async fn mod_edit_post(
 
   let post_id = data.post_id;
   let orig_post = PostView::read(
-    &mut context.pool(),
+    pool,
     post_id,
     Some(&local_user_view.local_user),
     local_instance_id,
@@ -44,9 +45,8 @@ pub async fn mod_edit_post(
   .await?;
   let community = orig_post.community;
 
-  check_community_user_action(&local_user_view, &community, &mut context.pool()).await?;
-  check_community_global_mod_action(&local_user_view, &community, false, &mut context.pool())
-    .await?;
+  check_community_user_action(&local_user_view, &community, pool).await?;
+  check_community_global_mod_action(&local_user_view, &community, false, pool).await?;
 
   let mut post_form = PostUpdateForm {
     nsfw: data.nsfw,
@@ -56,11 +56,11 @@ pub async fn mod_edit_post(
   post_form = plugin_hook_before("local_post_before_vote", post_form).await?;
 
   let post_id = data.post_id;
-  let updated_post = Post::update(&mut context.pool(), post_id, &post_form).await?;
+  let updated_post = Post::update(pool, post_id, &post_form).await?;
   plugin_hook_after("local_post_after_vote", &post_form);
 
   if let Some(tags) = &data.tags {
-    update_post_tags(&updated_post, tags, &context).await?;
+    update_post_tags(pool, &updated_post, tags).await?;
   }
 
   ActivityChannel::submit_activity(SendActivityData::UpdatePost(updated_post.clone()), &context)?;

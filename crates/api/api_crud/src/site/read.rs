@@ -9,12 +9,16 @@ use lemmy_db_schema_file::newtypes::LocalSiteId;
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_person::PersonView;
 use lemmy_db_views_site::api::GetSiteResponse;
-use lemmy_utils::{VERSION, error::LemmyResult};
+use lemmy_utils::{CACHE_DURATION_SHORT, VERSION, cache_duration, error::LemmyResult};
 use moka::future::Cache;
 use std::sync::LazyLock;
 
-static SITE_RESPONSE_CACHE: LazyLock<Cache<LocalSiteId, GetSiteResponse>> =
-  LazyLock::new(|| Cache::builder().max_capacity(100).build());
+static SITE_RESPONSE_CACHE: LazyLock<Cache<LocalSiteId, GetSiteResponse>> = LazyLock::new(|| {
+  Cache::builder()
+    .max_capacity(100)
+    .time_to_live(cache_duration(CACHE_DURATION_SHORT))
+    .build()
+});
 
 pub async fn invalidate_site_response(local_site_id: LocalSiteId) {
   SITE_RESPONSE_CACHE.invalidate(&local_site_id).await;

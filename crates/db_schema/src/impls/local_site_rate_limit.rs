@@ -11,9 +11,13 @@ use lemmy_diesel_utils::connection::{DbPool, get_conn};
 use lemmy_utils::error::{LemmyErrorExt, LemmyErrorType, LemmyResult};
 
 impl LocalSiteRateLimit {
-  pub async fn read(pool: &mut DbPool<'_>) -> LemmyResult<Option<Self>> {
+  pub async fn read(
+    pool: &mut DbPool<'_>,
+    local_site_id: LocalSiteId,
+  ) -> LemmyResult<Option<Self>> {
     let conn = &mut get_conn(pool).await?;
     local_site_rate_limit::table
+      .find(local_site_id)
       .first(conn)
       .await
       .optional()
@@ -35,17 +39,21 @@ impl LocalSiteRateLimit {
     pool: &mut DbPool<'_>,
     local_site_id: LocalSiteId,
     form: &LocalSiteRateLimitUpdateForm,
-  ) -> LemmyResult<()> {
+  ) -> LemmyResult<Self> {
     // avoid error "There are no changes to save. This query cannot be built"
     if form.is_empty() {
-      return Ok(());
+      return Ok(
+        Self::read(pool, local_site_id)
+          .await?
+          .ok_or(LemmyErrorType::NotFound)?,
+      );
     }
     let conn = &mut get_conn(pool).await?;
     diesel::update(local_site_rate_limit::table.find(local_site_id))
       .set(form)
       .get_result::<Self>(conn)
-      .await?;
-    Ok(())
+      .await
+      .with_lemmy_type(LemmyErrorType::CouldntUpdate)
   }
 }
 

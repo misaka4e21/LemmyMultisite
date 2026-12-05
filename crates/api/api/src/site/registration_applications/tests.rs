@@ -24,7 +24,7 @@ use lemmy_db_views_registration_applications::{
 };
 use lemmy_db_views_site::{SiteView, api::EditSite};
 use lemmy_diesel_utils::{connection::DbPool, traits::Crud};
-use lemmy_utils::{CACHE_DURATION_API, error::LemmyResult};
+use lemmy_utils::error::LemmyResult;
 use serial_test::serial;
 use std::sync::Arc;
 
@@ -295,9 +295,6 @@ async fn test_application_approval() -> LemmyResult<()> {
   ))
   .await?;
 
-  // TODO: There is probably a better way to ensure cache invalidation
-  tokio::time::sleep(CACHE_DURATION_API).await;
-
   expected_total_applications += 1;
   expected_unread_applications += 1;
 
@@ -392,9 +389,6 @@ async fn test_application_approval() -> LemmyResult<()> {
     (**context.tenant().expect("test context must have a tenant")).clone(),
   ))
   .await?;
-
-  // TODO: There is probably a better way to ensure cache invalidation
-  tokio::time::sleep(CACHE_DURATION_API).await;
 
   let (application_count, unread_applications, all_applications) =
     get_application_statuses(&context, admin_local_user_view.clone()).await?;

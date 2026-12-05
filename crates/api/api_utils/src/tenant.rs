@@ -4,7 +4,10 @@ use actix_web::{
 use core::future::{Ready, ready};
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::connection::DbPool;
-use lemmy_utils::error::{LemmyErrorType, LemmyResult};
+use lemmy_utils::{
+  CACHE_DURATION_LONG, cache_duration,
+  error::{LemmyErrorType, LemmyResult},
+};
 use moka::future::Cache;
 use std::sync::{Arc, LazyLock};
 
@@ -71,8 +74,12 @@ impl FromRequest for TenantContext {
 }
 
 fn tenant_cache() -> &'static Cache<String, Arc<TenantContext>> {
-  static CACHE: LazyLock<Cache<String, Arc<TenantContext>>> =
-    LazyLock::new(|| Cache::builder().max_capacity(TENANT_CACHE_CAPACITY).build());
+  static CACHE: LazyLock<Cache<String, Arc<TenantContext>>> = LazyLock::new(|| {
+    Cache::builder()
+      .max_capacity(TENANT_CACHE_CAPACITY)
+      .time_to_live(cache_duration(CACHE_DURATION_LONG))
+      .build()
+  });
   &CACHE
 }
 

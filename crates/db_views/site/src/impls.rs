@@ -35,14 +35,21 @@ use lemmy_diesel_utils::{
   traits::Crud,
   utils::{functions::lower, fuzzy_search},
 };
-use lemmy_utils::error::{LemmyErrorExt, LemmyErrorType, LemmyResult};
+use lemmy_utils::{
+  CACHE_DURATION_LONG, cache_duration,
+  error::{LemmyErrorExt, LemmyErrorType, LemmyResult},
+};
 use moka::future::Cache;
 use std::{collections::HashMap, sync::LazyLock};
 
 impl SiteView {
   fn by_id_cache() -> &'static Cache<LocalSiteId, SiteView> {
-    static CACHE: LazyLock<Cache<LocalSiteId, SiteView>> =
-      LazyLock::new(|| Cache::builder().max_capacity(1000).build());
+    static CACHE: LazyLock<Cache<LocalSiteId, SiteView>> = LazyLock::new(|| {
+      Cache::builder()
+        .max_capacity(1000)
+        .time_to_live(cache_duration(CACHE_DURATION_LONG))
+        .build()
+    });
     &CACHE
   }
 

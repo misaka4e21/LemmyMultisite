@@ -215,7 +215,6 @@ pub async fn edit_site(
   TenantContext::invalidate_all();
   SiteView::invalidate(site_view.local_site.id).await;
   invalidate_site_response(site_view.local_site.id).await;
-
   Ok(Json(SiteResponse { site_view }))
 }
 

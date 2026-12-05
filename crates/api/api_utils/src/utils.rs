@@ -48,7 +48,7 @@ use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::{connection::DbPool, dburl::DbUrl, traits::Crud};
 use lemmy_utils::{
-  CACHE_DURATION_FEDERATION, MAX_COMMENT_DEPTH_LIMIT,
+  CACHE_DURATION_LONG, MAX_COMMENT_DEPTH_LIMIT, cache_duration,
   error::{
     LemmyError, LemmyErrorExt, LemmyErrorExt2, LemmyErrorType, LemmyResult, UntranslatedError,
   },
@@ -503,7 +503,7 @@ pub async fn slur_regex(context: &LemmyContext) -> LemmyResult<Regex> {
   static CACHE: LazyLock<Cache<LocalSiteId, Regex>> = LazyLock::new(|| {
     Cache::builder()
       .max_capacity(100)
-      .time_to_live(CACHE_DURATION_FEDERATION)
+      .time_to_live(cache_duration(CACHE_DURATION_LONG))
       .build()
   });
   let local_site = match context.tenant() {
@@ -526,7 +526,7 @@ pub async fn get_url_blocklist(context: &LemmyContext) -> LemmyResult<RegexSet> 
   static URL_BLOCKLIST: LazyLock<Cache<LocalSiteId, RegexSet>> = LazyLock::new(|| {
     Cache::builder()
       .max_capacity(100)
-      .time_to_live(CACHE_DURATION_FEDERATION)
+      .time_to_live(cache_duration(CACHE_DURATION_LONG))
       .build()
   });
 
@@ -1146,12 +1146,12 @@ pub fn check_comment_depth(comment: &Comment) -> LemmyResult<()> {
 }
 
 pub async fn update_post_tags(
+  pool: &mut DbPool<'_>,
   post: &Post,
   community_tag_ids: &[CommunityTagId],
-  context: &LemmyContext,
 ) -> LemmyResult<()> {
   // validate tags
-  let community_tags = CommunityTag::read_for_community(&mut context.pool(), post.community_id)
+  let community_tags = CommunityTag::read_for_community(pool, post.community_id)
     .await?
     .into_iter()
     .map(|t| t.id)
@@ -1159,7 +1159,7 @@ pub async fn update_post_tags(
   if !community_tags.is_superset(&community_tag_ids.iter().copied().collect()) {
     return Err(LemmyErrorType::TagNotInCommunity.into());
   }
-  PostCommunityTag::update(&mut context.pool(), post, community_tag_ids).await?;
+  PostCommunityTag::update(pool, post, community_tag_ids).await?;
   Ok(())
 }
 

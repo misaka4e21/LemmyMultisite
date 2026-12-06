@@ -439,7 +439,6 @@ mod test {
   use lemmy_diesel_utils::{dburl::DbUrl, traits::Crud};
   use lemmy_utils::error::LemmyResult;
   use serde_json::{Value, json};
-  use serial_test::serial;
   use std::sync::{Arc, RwLock};
   use test_context::{AsyncTestContext, test_context};
   use tokio::{
@@ -461,10 +460,12 @@ mod test {
     wait_stop_server: ServerHandle,
     is_concurrent: bool,
     respond_with_error: Arc<RwLock<bool>>,
+    _test_lock: tokio::sync::OwnedMutexGuard<()>,
   }
 
   impl Data {
     async fn init() -> LemmyResult<Self> {
+      let test_lock = crate::TEST_LOCK.clone().lock_owned().await;
       let context = LemmyContext::init_test_federation_config().await;
       let instance = Instance::read_or_create(&mut context.pool(), "localhost").await?;
 
@@ -539,6 +540,7 @@ mod test {
         cleaned_up: false,
         is_concurrent: concurrent_sends_per_instance > 1,
         respond_with_error,
+        _test_lock: test_lock,
       })
     }
 
@@ -570,7 +572,6 @@ mod test {
   #[test_context(Data)]
   #[tokio::test]
   #[traced_test]
-  #[serial]
   async fn test_stats(data: &mut Data) -> LemmyResult<()> {
     tracing::debug!("hello world");
 
@@ -616,7 +617,6 @@ mod test {
   #[test_context(Data)]
   #[tokio::test]
   #[traced_test]
-  #[serial]
   async fn test_send_40(data: &mut Data) -> LemmyResult<()> {
     tracing::debug!("hello world");
 
@@ -648,7 +648,6 @@ mod test {
   #[test_context(Data)]
   #[tokio::test]
   #[traced_test]
-  #[serial]
   /// this test sends 15 activities, waits and checks they have all been received, then sends 50,
   /// etc
   async fn test_send_15_20_30(data: &mut Data) -> LemmyResult<()> {
@@ -682,7 +681,6 @@ mod test {
 
   #[test_context(Data)]
   #[tokio::test]
-  #[serial]
   async fn test_update_instance(data: &mut Data) -> LemmyResult<()> {
     let form = InstanceForm::new(data.instance.domain.clone());
     Instance::update(&mut data.context.pool(), data.instance.id, form).await?;
@@ -706,7 +704,6 @@ mod test {
 
   #[test_context(Data)]
   #[tokio::test]
-  #[serial]
   async fn test_errors(data: &mut Data) -> LemmyResult<()> {
     let form = InstanceForm::new(data.instance.domain.clone());
     Instance::update(&mut data.context.pool(), data.instance.id, form).await?;

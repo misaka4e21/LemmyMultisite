@@ -1,6 +1,5 @@
 ALTER TABLE local_image
-    ADD COLUMN pictrs_delete_token text DEFAULT '',
-    ADD CONSTRAINT image_upload_pictrs_delete_token_not_null NOT NULL pictrs_delete_token;
+    ADD COLUMN pictrs_delete_token text DEFAULT '' NOT NULL;
 
 ALTER TABLE local_image
     ALTER COLUMN pictrs_delete_token DROP DEFAULT;
@@ -19,5 +18,5 @@ ALTER TABLE local_image
 ALTER TABLE local_image RENAME published_new TO published;
 
 ALTER TABLE local_image
-    ADD CONSTRAINT image_upload_published_not_null NOT NULL published;
+    ALTER COLUMN published SET NOT NULL;
 

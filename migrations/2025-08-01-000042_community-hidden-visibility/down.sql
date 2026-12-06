@@ -55,10 +55,9 @@ CREATE TABLE mod_hide_community (
     id serial PRIMARY KEY,
     community_id int REFERENCES community ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     mod_person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
-    published timestamptz DEFAULT now(),
+    published timestamptz DEFAULT now() NOT NULL,
     reason text,
-    hidden boolean DEFAULT FALSE NOT NULL,
-    CONSTRAINT mod_hide_community_when__not_null NOT NULL published
+    hidden boolean DEFAULT FALSE NOT NULL
 );
 
 ALTER TABLE modlog_combined

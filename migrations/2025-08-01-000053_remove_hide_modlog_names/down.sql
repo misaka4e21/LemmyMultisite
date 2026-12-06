@@ -206,7 +206,7 @@ ALTER TABLE local_site
     ALTER COLUMN comment_upvotes SET NOT NULL,
     ALTER COLUMN default_comment_sort_type SET NOT NULL,
     ALTER COLUMN default_post_listing_mode SET NOT NULL,
-    ADD CONSTRAINT local_site_default_sort_type_not_null NOT NULL default_post_sort_type,
+    ALTER COLUMN default_post_sort_type SET NOT NULL,
     ALTER COLUMN disable_email_notifications SET NOT NULL,
     ALTER COLUMN disallow_nsfw_content SET NOT NULL,
     ALTER COLUMN federation_enabled SET NOT NULL,

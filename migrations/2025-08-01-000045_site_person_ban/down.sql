@@ -3,7 +3,7 @@ ALTER TABLE mod_ban
 
 ALTER TABLE person
     ADD COLUMN banned boolean DEFAULT FALSE,
-    ADD CONSTRAINT user__banned_not_null NOT NULL banned,
+    ALTER COLUMN banned SET NOT NULL,
     ADD COLUMN published_new timestamp with time zone DEFAULT now() NOT NULL,
     ADD COLUMN updated_new timestamp with time zone,
     ADD COLUMN ap_id_new varchar(255) DEFAULT generate_unique_changeme () NOT NULL,
@@ -78,7 +78,7 @@ ALTER TABLE person RENAME COLUMN bio_new TO bio;
 ALTER TABLE person RENAME COLUMN local_new TO local;
 
 ALTER TABLE person
-    ADD CONSTRAINT user__local_not_null NOT NULL local;
+    ALTER COLUMN local SET NOT NULL;
 
 ALTER TABLE person RENAME COLUMN private_key_new TO private_key;
 
@@ -100,16 +100,6 @@ ALTER TABLE person
     ALTER COLUMN bot_account SET NOT NULL;
 
 ALTER TABLE person RENAME COLUMN instance_id_new TO instance_id;
-
-ALTER TABLE person RENAME CONSTRAINT person_ap_id_new_not_null TO user__actor_id_not_null;
-
-ALTER TABLE person RENAME CONSTRAINT person_deleted_new_not_null TO user__deleted_not_null;
-
-ALTER TABLE person RENAME CONSTRAINT person_inbox_url_new_not_null TO person_shared_inbox_url_not_null;
-
-ALTER TABLE person RENAME CONSTRAINT person_last_refreshed_at_new_not_null TO user__last_refreshed_at_not_null;
-
-ALTER TABLE person RENAME CONSTRAINT person_published_new_not_null TO user__published_not_null;
 
 ALTER TABLE person
     ALTER public_key SET NOT NULL,

@@ -1,9 +1,32 @@
+CREATE OR REPLACE FUNCTION rename_constraint_if_exists(tbl regclass, old_name text, new_name text)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl AND conname = old_name)
+     AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl AND conname = new_name) THEN
+    EXECUTE format('ALTER TABLE %s RENAME CONSTRAINT %I TO %I', tbl, old_name, new_name);
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION rename_index_if_exists(old_name text, new_name text)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'i' AND relname = old_name AND relnamespace = 'public'::regnamespace)
+     AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'i' AND relname = new_name AND relnamespace = 'public'::regnamespace) THEN
+    EXECUTE format('ALTER INDEX %I RENAME TO %I', old_name, new_name);
+  END IF;
+END;
+$$;
+
 -- For each new actions table, create tables that are dropped in up.sql, and insert into them
 CREATE TABLE comment_saved (
-    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE,
+    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     comment_id int REFERENCES COMMENT ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     published timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT comment_saved_user_id_not_null NOT NULL person_id,
     PRIMARY KEY (person_id, comment_id)
 );
 
@@ -35,13 +58,10 @@ WHERE
     blocked IS NOT NULL;
 
 CREATE TABLE community_person_ban (
-    community_id int REFERENCES community ON UPDATE CASCADE ON DELETE CASCADE,
-    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE,
-    published timestamptz DEFAULT now(),
+    community_id int REFERENCES community ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
+    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
+    published timestamptz DEFAULT now() NOT NULL,
     expires timestamptz,
-    CONSTRAINT community_user_ban_published_not_null NOT NULL published,
-    CONSTRAINT community_user_ban_community_id_not_null NOT NULL community_id,
-    CONSTRAINT community_user_ban_user_id_not_null NOT NULL person_id,
     PRIMARY KEY (person_id, community_id)
 );
 
@@ -58,9 +78,8 @@ WHERE
 
 CREATE TABLE community_moderator (
     community_id int REFERENCES community ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
-    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE,
+    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     published timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT community_moderator_user_id_not_null NOT NULL person_id,
     PRIMARY KEY (person_id, community_id)
 );
 
@@ -129,10 +148,9 @@ WHERE
 
 CREATE TABLE IF NOT EXISTS post_like (
     post_id int REFERENCES post ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
-    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE,
+    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     score smallint NOT NULL,
     published timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT post_like_user_id_not_null NOT NULL person_id,
     PRIMARY KEY (person_id, post_id)
 );
 
@@ -153,9 +171,8 @@ WHERE
 
 CREATE TABLE post_saved (
     post_id int REFERENCES post ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
-    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE,
+    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     published timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT post_saved_user_id_not_null NOT NULL person_id,
     PRIMARY KEY (person_id, post_id)
 );
 
@@ -187,10 +204,9 @@ WHERE read IS NULL;
 
 CREATE TABLE IF NOT EXISTS comment_like (
     comment_id int REFERENCES COMMENT ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
-    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE,
+    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     score smallint NOT NULL,
     published timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT comment_like_user_id_not_null NOT NULL person_id,
     PRIMARY KEY (person_id, comment_id)
 );
 
@@ -217,9 +233,8 @@ ALTER TABLE person_actions RENAME TO person_follower;
 
 CREATE TABLE IF NOT EXISTS post_read (
     post_id int REFERENCES post ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
-    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE,
+    person_id int REFERENCES person ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     published timestamptz DEFAULT now() NOT NULL,
-    CONSTRAINT post_read_user_id_not_null NOT NULL person_id,
     PRIMARY KEY (person_id, post_id)
 );
 
@@ -250,26 +265,26 @@ ALTER TABLE person_follower RENAME COLUMN followed TO published;
 ALTER TABLE person_follower RENAME COLUMN follow_pending TO pending;
 
 ALTER TABLE community_follower
-    DROP CONSTRAINT community_actions_pkey,
-    DROP CONSTRAINT community_actions_check_followed,
-    DROP CONSTRAINT community_actions_check_received_ban,
-    DROP CONSTRAINT community_actions_community_id_not_null,
+    DROP CONSTRAINT IF EXISTS community_actions_pkey,
+    DROP CONSTRAINT IF EXISTS community_actions_check_followed,
+    DROP CONSTRAINT IF EXISTS community_actions_check_received_ban,
+    DROP CONSTRAINT IF EXISTS community_actions_community_id_not_null,
     ADD CONSTRAINT community_actions_pkey PRIMARY KEY (person_id, community_id),
     ALTER COLUMN community_id SET NOT NULL,
     ALTER COLUMN published SET NOT NULL,
     ALTER COLUMN published SET DEFAULT now(),
-    ADD CONSTRAINT community_follower_pending_not_null NOT NULL state,
+    ALTER COLUMN state SET NOT NULL,
     DROP COLUMN blocked,
     DROP COLUMN became_moderator,
     DROP COLUMN received_ban,
     DROP COLUMN ban_expires;
 
-ALTER TABLE community_follower RENAME CONSTRAINT community_actions_person_id_not_null TO community_follower_user_id_not_null;
+SELECT rename_constraint_if_exists('community_follower', 'community_actions_person_id_not_null', 'community_follower_user_id_not_null');
 
 ALTER TABLE instance_block
-    DROP CONSTRAINT instance_actions_pkey,
-    DROP CONSTRAINT instance_actions_instance_id_not_null,
-    DROP CONSTRAINT instance_actions_person_id_not_null,
+    DROP CONSTRAINT IF EXISTS instance_actions_pkey,
+    DROP CONSTRAINT IF EXISTS instance_actions_instance_id_not_null,
+    DROP CONSTRAINT IF EXISTS instance_actions_person_id_not_null,
     ADD CONSTRAINT instance_actions_pkey PRIMARY KEY (person_id, instance_id),
     ALTER COLUMN published SET NOT NULL,
     ALTER COLUMN instance_id SET NOT NULL,
@@ -277,10 +292,10 @@ ALTER TABLE instance_block
     ALTER COLUMN published SET DEFAULT now();
 
 ALTER TABLE person_follower
-    DROP CONSTRAINT person_actions_pkey,
-    DROP CONSTRAINT person_actions_check_followed,
-    DROP CONSTRAINT person_actions_person_id_not_null,
-    DROP CONSTRAINT person_actions_target_id_not_null,
+    DROP CONSTRAINT IF EXISTS person_actions_pkey,
+    DROP CONSTRAINT IF EXISTS person_actions_check_followed,
+    DROP CONSTRAINT IF EXISTS person_actions_person_id_not_null,
+    DROP CONSTRAINT IF EXISTS person_actions_target_id_not_null,
     ADD CONSTRAINT person_actions_pkey PRIMARY KEY (follower_id, person_id),
     ALTER COLUMN follower_id SET NOT NULL,
     ALTER COLUMN person_id SET NOT NULL,
@@ -290,32 +305,32 @@ ALTER TABLE person_follower
     DROP COLUMN blocked;
 
 -- Rename associated stuff
-ALTER INDEX community_actions_pkey RENAME TO community_follower_pkey;
+SELECT rename_index_if_exists('community_actions_pkey', 'community_follower_pkey');
 
-ALTER INDEX idx_community_actions_community RENAME TO idx_community_follower_community;
+SELECT rename_index_if_exists('idx_community_actions_community', 'idx_community_follower_community');
 
-ALTER TABLE community_follower RENAME CONSTRAINT community_actions_community_id_fkey TO community_follower_community_id_fkey;
+SELECT rename_constraint_if_exists('community_follower', 'community_actions_community_id_fkey', 'community_follower_community_id_fkey');
 
-ALTER TABLE community_follower RENAME CONSTRAINT community_actions_person_id_fkey TO community_follower_person_id_fkey;
+SELECT rename_constraint_if_exists('community_follower', 'community_actions_person_id_fkey', 'community_follower_person_id_fkey');
 
-ALTER TABLE community_follower RENAME CONSTRAINT community_actions_follow_approver_id_fkey TO community_follower_approver_id_fkey;
+SELECT rename_constraint_if_exists('community_follower', 'community_actions_follow_approver_id_fkey', 'community_follower_approver_id_fkey');
 
-ALTER INDEX instance_actions_pkey RENAME TO instance_block_pkey;
+SELECT rename_index_if_exists('instance_actions_pkey', 'instance_block_pkey');
 
-ALTER TABLE instance_block RENAME CONSTRAINT instance_actions_instance_id_fkey TO instance_block_instance_id_fkey;
+SELECT rename_constraint_if_exists('instance_block', 'instance_actions_instance_id_fkey', 'instance_block_instance_id_fkey');
 
-ALTER TABLE instance_block RENAME CONSTRAINT instance_actions_person_id_fkey TO instance_block_person_id_fkey;
+SELECT rename_constraint_if_exists('instance_block', 'instance_actions_person_id_fkey', 'instance_block_person_id_fkey');
 
-ALTER INDEX person_actions_pkey RENAME TO person_follower_pkey;
+SELECT rename_index_if_exists('person_actions_pkey', 'person_follower_pkey');
 
-ALTER TABLE person_follower RENAME CONSTRAINT person_actions_target_id_fkey TO person_follower_person_id_fkey;
+SELECT rename_constraint_if_exists('person_follower', 'person_actions_target_id_fkey', 'person_follower_person_id_fkey');
 
-ALTER TABLE person_follower RENAME CONSTRAINT person_actions_person_id_fkey TO person_follower_follower_id_fkey;
+SELECT rename_constraint_if_exists('person_follower', 'person_actions_person_id_fkey', 'person_follower_follower_id_fkey');
 
 -- Rename idx_community_actions_followed and remove filter
 CREATE INDEX idx_community_follower_published ON community_follower (published);
 
-DROP INDEX idx_community_actions_followed;
+DROP INDEX IF EXISTS idx_community_actions_followed;
 
 -- Move indexes back to their original tables
 CREATE INDEX idx_comment_saved_comment ON comment_saved (comment_id);
@@ -350,13 +365,16 @@ CREATE INDEX idx_post_like_published ON post_like (published);
 
 CREATE INDEX idx_comment_like_published ON comment_like (published);
 
-DROP INDEX idx_person_actions_target, idx_post_actions_post;
+DROP INDEX IF EXISTS idx_person_actions_target, idx_post_actions_post;
 
 -- Drop `NOT NULL` indexes of columns that still exist
-DROP INDEX idx_comment_actions_liked_not_null, idx_community_actions_followed_not_null, idx_person_actions_followed_not_null, idx_post_actions_read_not_null, idx_instance_actions_blocked_not_null, idx_instance_actions_instance;
+DROP INDEX IF EXISTS idx_comment_actions_liked_not_null, idx_community_actions_followed_not_null, idx_person_actions_followed_not_null, idx_post_actions_read_not_null, idx_instance_actions_blocked_not_null, idx_instance_actions_instance;
 
 -- Drop statistics of columns that still exist
-DROP statistics comment_actions_liked_stat, community_actions_followed_stat, person_actions_followed_stat;
+DROP statistics IF EXISTS comment_actions_liked_stat, community_actions_followed_stat, person_actions_followed_stat;
 
-DROP TABLE comment_actions, post_actions;
+DROP TABLE IF EXISTS comment_actions, post_actions;
+
+DROP FUNCTION rename_constraint_if_exists(regclass, text, text);
+DROP FUNCTION rename_index_if_exists(text, text);
 

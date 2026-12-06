@@ -1479,7 +1479,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     PostView::read(
       pool,
       data.post.id,
-      Some(&data.tegan.local_user),
+      Some(&data.bot.local_user),
       data.instance.id,
       false,
     )
@@ -1491,7 +1491,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     pool,
     &CommunityFollowerForm::new(
       data.community.id,
-      data.tegan.person.id,
+      data.bot.person.id,
       CommunityFollowerState::ApprovalRequired,
     ),
   )
@@ -1500,7 +1500,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     PostView::read(
       pool,
       data.post.id,
-      Some(&data.tegan.local_user),
+      Some(&data.bot.local_user),
       data.instance.id,
       false,
     )
@@ -1512,7 +1512,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     pool,
     &CommunityFollowerForm::new(
       data.community.id,
-      data.tegan.person.id,
+      data.bot.person.id,
       CommunityFollowerState::Accepted,
     ),
   )
@@ -1520,7 +1520,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
   for listing_type in [ListingType::All, ListingType::Local] {
     let posts = PostQuery {
       listing_type: Some(listing_type),
-      local_user: Some(&data.tegan.local_user),
+      local_user: Some(&data.bot.local_user),
       ..Default::default()
     }
     .list(pool, &data.site, &data.local_site)
@@ -1529,7 +1529,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
   }
   let subscribed_posts = PostQuery {
     listing_type: Some(ListingType::Subscribed),
-    local_user: Some(&data.tegan.local_user),
+    local_user: Some(&data.bot.local_user),
     ..Default::default()
   }
   .list(pool, &data.site, &data.local_site)
@@ -1539,7 +1539,7 @@ async fn post_listings_home_hidden_visibility(data: &mut Data) -> LemmyResult<()
     PostView::read(
       pool,
       data.post.id,
-      Some(&data.tegan.local_user),
+      Some(&data.bot.local_user),
       data.instance.id,
       false,
     )

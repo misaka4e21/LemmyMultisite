@@ -49,7 +49,6 @@ tokio-util = "0.7.20"
 lemmy_diesel_utils = { workspace = true }
 
 [dev-dependencies]
-serial_test = { workspace = true }
 url.workspace = true
 actix-web.workspace = true
 tracing-test = "0.2.6"

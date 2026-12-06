@@ -401,6 +401,7 @@ mod tests {
 
   #[tokio::test]
   async fn queued_activity_tracks_current_community_policy() -> LemmyResult<()> {
+    let _test_lock = crate::TEST_LOCK.clone().lock_owned().await;
     let pool = build_db_pool_for_tests();
     let mut db = DbPool::Pool(&pool);
     let data = TestData::create(&mut db).await?;

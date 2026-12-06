@@ -25,8 +25,6 @@ pub enum LemmyErrorType {
   CannotLeaveAdmin,
   CannotLeaveMod,
   PictrsResponseError(String),
-  PictrsPurgeResponseError(String),
-  PictrsApiKeyNotProvided,
   PictrsInvalidImageUpload(String),
   NoContentTypeHeader,
   NotAnImageType,

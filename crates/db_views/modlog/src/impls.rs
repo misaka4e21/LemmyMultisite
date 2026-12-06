@@ -277,8 +277,6 @@ mod tests {
 
     let timmy_form = PersonInsertForm::test_form(instance.id, "timmy_rcv");
     let timmy = Person::create(pool, &timmy_form).await?;
-    let timmy_local_user_form = LocalUserInsertForm::test_form(timmy.id);
-    let timmy_local_user = LocalUser::create(pool, &timmy_local_user_form, vec![]).await?;
 
     let sara_form = PersonInsertForm::test_form(instance.id, "sara_rcv");
     let sara = Person::create(pool, &sara_form).await?;
@@ -286,13 +284,17 @@ mod tests {
     let jessica_form = PersonInsertForm::test_form(instance.id, "jessica_mrv");
     let jessica = Person::create(pool, &jessica_form).await?;
 
-    for person in [&timmy, &jessica] {
-      let local_user_form = LocalUserInsertForm {
-        local_site_id: local_site.id,
-        ..LocalUserInsertForm::test_form(person.id)
-      };
-      LocalUser::create(pool, &local_user_form, vec![]).await?;
-    }
+    let timmy_local_user_form = LocalUserInsertForm {
+      local_site_id: local_site.id,
+      ..LocalUserInsertForm::test_form(timmy.id)
+    };
+    let timmy_local_user = LocalUser::create(pool, &timmy_local_user_form, vec![]).await?;
+
+    let jessica_local_user_form = LocalUserInsertForm {
+      local_site_id: local_site.id,
+      ..LocalUserInsertForm::test_form(jessica.id)
+    };
+    LocalUser::create(pool, &jessica_local_user_form, vec![]).await?;
 
     let community_form = CommunityInsertForm::new(
       instance.id,

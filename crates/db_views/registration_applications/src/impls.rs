@@ -348,6 +348,7 @@ mod tests {
 
     // Page through the unread applications one at a time
     let first_page = RegistrationApplicationQuery {
+      local_site_id: local_site.id,
       unread_only: Some(true),
       limit: Some(1),
       ..Default::default()
@@ -361,6 +362,7 @@ mod tests {
     assert!(first_page.next_page.is_some());
 
     let second_page = RegistrationApplicationQuery {
+      local_site_id: local_site.id,
       unread_only: Some(true),
       limit: Some(1),
       page_cursor: first_page.next_page,

@@ -24,9 +24,11 @@ if [ -n "$PACKAGE" ]; then
       >/dev/null; then
     FEATURES+=(--features full)
   fi
-  cargo test -p "$PACKAGE" "${FEATURES[@]}" $TEST -- --test-threads=1
+  cargo test -p "$PACKAGE" "${FEATURES[@]}" $TEST
 else
-  cargo test --jobs 1 --workspace --features full -- --test-threads=1
+  # Cargo uses the host job count by default. Set CARGO_BUILD_JOBS to limit
+  # memory use on smaller hosts.
+  cargo test --workspace --features full
 fi
 
 # Add this to do printlns: -- --nocapture

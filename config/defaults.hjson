@@ -20,19 +20,20 @@
     # Set a custom pictrs API key. ( Required for deleting images )
     api_key: "string"
   }
-  # Optional S3-compatible storage for generic file uploads. Omit this block or configure all
-  # fields before enabling uploads. Environment variables named LEMMY_S3_* override these values.
+  # Optional S3-compatible storage for generic file uploads. Each value can also be set with the
+  # matching `LEMMY_S3_*` environment variable.
   s3: {
-    # S3-compatible API endpoint. LEMMY_S3_ENDPOINT
+    # S3-compatible API endpoint. Environment override: `LEMMY_S3_ENDPOINT`.
     endpoint: "http://localhost:9000"
-    # Dedicated document bucket. LEMMY_S3_BUCKET
+    # Dedicated document bucket. Environment override: `LEMMY_S3_BUCKET`.
     bucket: "lemmy-files"
-    # SigV4 region. LEMMY_S3_REGION
+    # SigV4 region. Environment override: `LEMMY_S3_REGION`.
     region: "us-east-1"
-    # Static credentials. Replace these placeholders. LEMMY_S3_ACCESS_KEY / LEMMY_S3_SECRET_KEY
+    # Static access key. Environment override: `LEMMY_S3_ACCESS_KEY`.
     access_key: "replace-me"
+    # Static secret key. Environment override: `LEMMY_S3_SECRET_KEY`.
     secret_key: "replace-me"
-    # Path-style bucket addressing. LEMMY_S3_USE_PATH_STYLE
+    # Use path-style bucket addressing. Environment override: `LEMMY_S3_USE_PATH_STYLE`.
     use_path_style: true
   }
   # Email sending configuration. All options except login/password are mandatory
@@ -44,8 +45,8 @@
   }
   # Parameters for automatic configuration of new instance (only used at first start)
   setup: {
-    # the domain name of your instance (mandatory on first start)
-    hostname: "unset"
+    # Hostname used to create the first site (mandatory on first start)
+    hostname: "example.com"
     # Username for the admin user
     admin_username: "admin"
     # Password for the admin user. It must be between 10 and 60 characters.

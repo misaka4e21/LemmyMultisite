@@ -3,21 +3,15 @@ CREATE TABLE person_post_mention (
     recipient_id int REFERENCES person (id) ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     post_id int REFERENCES post (id) ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     read bool NOT NULL DEFAULT FALSE,
-    published_at timestamptz DEFAULT now(),
-    CONSTRAINT person_post_mention_published_not_null NOT NULL published_at
+    published_at timestamptz DEFAULT now() NOT NULL
 );
 
 CREATE TABLE person_mention (
-    id serial,
-    recipient_id int REFERENCES person (id) ON UPDATE CASCADE ON DELETE CASCADE,
-    comment_id int REFERENCES comment (id) ON UPDATE CASCADE ON DELETE CASCADE,
-    read bool DEFAULT FALSE,
-    published_at timestamptz DEFAULT now(),
-    CONSTRAINT user_mention_id_not_null NOT NULL id,
-    CONSTRAINT user_mention_comment_id_not_null NOT NULL comment_id,
-    CONSTRAINT user_mention_recipient_id_not_null NOT NULL recipient_id,
-    CONSTRAINT user_mention_published_not_null NOT NULL published_at,
-    CONSTRAINT user_mention_read_not_null NOT NULL read,
+    id serial NOT NULL,
+    recipient_id int REFERENCES person (id) ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
+    comment_id int REFERENCES comment (id) ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
+    read bool DEFAULT FALSE NOT NULL,
+    published_at timestamptz DEFAULT now() NOT NULL,
     PRIMARY KEY (id),
     UNIQUE (recipient_id, comment_id)
 );
@@ -29,8 +23,7 @@ CREATE TABLE comment_reply (
     recipient_id int REFERENCES person (id) ON UPDATE CASCADE ON DELETE CASCADE,
     comment_id int REFERENCES comment (id) ON UPDATE CASCADE ON DELETE CASCADE NOT NULL,
     read bool DEFAULT FALSE,
-    published_at timestamptz DEFAULT now(),
-    CONSTRAINT comment_reply_published_not_null NOT NULL published_at,
+    published_at timestamptz DEFAULT now() NOT NULL,
     UNIQUE (recipient_id, comment_id)
 );
 
@@ -41,8 +34,7 @@ CREATE TABLE inbox_combined (
     person_comment_mention_id int REFERENCES person_comment_mention (id) ON UPDATE CASCADE ON DELETE CASCADE UNIQUE,
     person_post_mention_id int REFERENCES person_post_mention (id) ON UPDATE CASCADE ON DELETE CASCADE UNIQUE,
     private_message_id int REFERENCES private_message (id) ON UPDATE CASCADE ON DELETE CASCADE UNIQUE,
-    published_at timestamptz,
-    CONSTRAINT inbox_combined_published_not_null NOT NULL published_at
+    published_at timestamptz NOT NULL
 );
 
 ALTER TABLE private_message
@@ -146,7 +138,6 @@ ALTER TABLE post_actions
 DROP TYPE post_notifications_mode_enum;
 
 ALTER TABLE comment_reply
-    DROP CONSTRAINT comment_reply_id_not_null1,
     ALTER COLUMN id SET NOT NULL,
     ADD PRIMARY KEY (id);
 

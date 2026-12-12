@@ -26,35 +26,32 @@ ARG CARGO_BUILD_FEATURES
 ARG RUST_RELEASE_MODE
 ARG RUSTFLAGS
 ARG CI_PIPELINE_EVENT
+ARG TARGETPLATFORM
 
 COPY --from=planner /lemmy/recipe.json recipe.json
 # Build dependencies - this is the caching Docker layer!
 RUN if [ "${RUST_RELEASE_MODE}" = "release" ]; \
   then \
-  cargo chef cook --recipe-path recipe.json --release --all-features; \
+  cargo chef cook --recipe-path recipe.json --features "${CARGO_BUILD_FEATURES}" --release --all-features; \
   else \
-  cargo chef cook --recipe-path recipe.json; \
-  fi 
+  cargo chef cook --recipe-path recipe.json --features "${CARGO_BUILD_FEATURES}"; \
+  fi && \
+  mv target /lemmy/cooked-target
 
 COPY . .
 
 # Release build
 
-RUN if [ "${RUST_RELEASE_MODE}" = "release" ]; \
+RUN --mount=type=cache,id=lemmy-cargo-target-${TARGETPLATFORM},target=/lemmy/target,sharing=locked \
+  cp -an /lemmy/cooked-target/. /lemmy/target/ && \
+  if [ "${RUST_RELEASE_MODE}" = "release" ]; \
   then \
   cargo build --features "${CARGO_BUILD_FEATURES}" --release --all-features && \
-  mv target/release/lemmy_server .; \
+  cp target/release/lemmy_server target/release/lemmy-discourse-import .; \
   else \
   cargo build --features "${CARGO_BUILD_FEATURES}" && \
-  mv target/debug/lemmy_server .; \
-  fi 
-
-RUN if [ "${RUST_RELEASE_MODE}" = "release" ]; \
-  then \
-  mv target/release/lemmy-discourse-import .; \
-  else \
-  mv target/debug/lemmy-discourse-import .; \
-  fi 
+  cp target/debug/lemmy_server target/debug/lemmy-discourse-import .; \
+  fi
 
 # Runner
 FROM ${RUNNER_IMAGE} AS runner

@@ -10,7 +10,7 @@ use crate::{
     DeletableObjects, send_apub_delete_in_community, send_apub_delete_private_message,
     send_apub_delete_user,
   },
-  following::send_follow,
+  following::{send_announce_follow_to_mods, send_follow},
   protocol::{
     CreateOrUpdateType,
     community::{report::Report, resolve_report::ResolveReport, warn::Warn},
@@ -313,6 +313,9 @@ pub async fn match_outgoing_activities(
       FollowCommunity(community, person, follow) => {
         send_follow(Either::Left(community.into()), person, follow, &context).await
       }
+      NotifyCommunityMods(community, person, follow) => {
+        send_announce_follow_to_mods(community.into(), person, follow, &context).await
+      }
       FollowMultiCommunity(multi, person, follow) => {
         send_follow(Either::Right(multi.into()), person, follow, &context).await
       }
@@ -424,17 +427,33 @@ pub async fn match_outgoing_activities(
         community_id,
         person_id,
         follow_activity_id,
+        moderator,
       } => {
-        send_accept_or_reject_follow(community_id, person_id, follow_activity_id, true, &context)
-          .await
+        send_accept_or_reject_follow(
+          moderator,
+          community_id,
+          person_id,
+          follow_activity_id,
+          true,
+          &context,
+        )
+        .await
       }
       PrivateCommunityRejectFollower {
         community_id,
         person_id,
         follow_activity_id,
+        moderator,
       } => {
-        send_accept_or_reject_follow(community_id, person_id, follow_activity_id, false, &context)
-          .await
+        send_accept_or_reject_follow(
+          moderator,
+          community_id,
+          person_id,
+          follow_activity_id,
+          false,
+          &context,
+        )
+        .await
       }
       UpdateMultiCommunity(multi, actor) => {
         send_update_multi_community(multi, actor, context).await

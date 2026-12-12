@@ -1,4 +1,5 @@
 use crate::{
+  following::notify_remote_mods,
   generate_activity_id,
   protocol::following::{accept::AcceptFollow, follow::Follow},
   send_lemmy_activity,
@@ -15,11 +16,11 @@ use lemmy_apub_objects::objects::{CommunityOrMulti, person::ApubPerson};
 use lemmy_db_schema::{
   source::{
     activity::ActivitySendTargets,
-    community::{CommunityActions, CommunityFollowerForm},
+    community::{Community, CommunityActions, CommunityFollowerForm},
     community_community_follow::CommunityCommunityFollow,
     instance::{Instance, InstanceActions},
     multi_community::{MultiCommunity, MultiCommunityFollowForm},
-    person::{PersonActions, PersonFollowerForm},
+    person::{Person, PersonActions, PersonFollowerForm},
   },
   traits::Followable,
 };
@@ -83,7 +84,27 @@ impl Activity for Follow {
       Right(Left(c)) => c.local,
       Right(Right(m)) => m.local,
     };
-    if !object_local {
+
+    // We allow receiving follows to communities that are remote because this is how remote mods
+    // get notified about follow requests (via receiving Announce/Follow)
+    if let (Left(person), Right(Left(remote_community))) = (&actor, &object)
+      && !remote_community.local
+    {
+      check_community_deleted_removed(remote_community)?;
+      if !remote_community.can_federate() {
+        return Err(LemmyErrorType::NotFound.into());
+      }
+      CommunityPersonBanView::check(&mut context.pool(), person.id, remote_community.id).await?;
+
+      let follow_state = get_follow_state(remote_community, person, context).await?;
+      let form = CommunityFollowerForm {
+        follow_activity_id: Some(self.id.clone().into()),
+        ..CommunityFollowerForm::new(remote_community.id, person.id, follow_state)
+      };
+
+      CommunityActions::follow_preserving_accepted(&mut context.pool(), &form).await?;
+      return Ok(());
+    } else if !object_local {
       return Err(UntranslatedError::InvalidFollow("Not a local object".to_string()).into());
     }
 
@@ -133,27 +154,7 @@ impl Activity for Follow {
           }
         }
 
-        let follow_state = match c.join_policy.as_str() {
-          "open" => CommunityFollowerState::Accepted,
-          "approval" => {
-            // Auto-accept follow requests from mods (e.g. when a mod unfollows and refollows)
-            if CommunityModeratorView::check_is_community_moderator(
-              &mut context.pool(),
-              c.id,
-              person.id,
-            )
-            .await
-            .is_ok()
-            {
-              CommunityFollowerState::Accepted
-            } else {
-              CommunityFollowerState::ApprovalRequired
-            }
-          }
-          _ => {
-            return Err(LemmyErrorType::NotFound.into());
-          }
-        };
+        let follow_state = get_follow_state(&c, &person, context).await?;
         let form = CommunityFollowerForm {
           follow_activity_id: Some(self.id.clone().into()),
           ..CommunityFollowerForm::new(c.id, person.id, follow_state)
@@ -161,8 +162,9 @@ impl Activity for Follow {
         let actions =
           CommunityActions::follow_preserving_accepted(&mut context.pool(), &form).await?;
         if actions.follow_state == Some(CommunityFollowerState::Accepted) {
-          AcceptFollow::send(self, context).await?;
+          AcceptFollow::send(self.clone(), context).await?;
         }
+        notify_remote_mods(Left(self), &c, context).await?;
       }
       Right(Right(m)) => {
         let form = MultiCommunityFollowForm {
@@ -317,5 +319,27 @@ mod tests {
     remote.delete(&mut db).await?;
     data.delete(&mut db).await?;
     Ok(())
+  }
+}
+
+async fn get_follow_state(
+  c: &Community,
+  person: &Person,
+  context: &Data<LemmyContext>,
+) -> LemmyResult<CommunityFollowerState> {
+  match c.join_policy.as_str() {
+    "open" => Ok(CommunityFollowerState::Accepted),
+    "approval" => {
+      // Auto-accept follow requests from mods (e.g. when a mod unfollows and refollows)
+      if CommunityModeratorView::check_is_community_moderator(&mut context.pool(), c.id, person.id)
+        .await
+        .is_ok()
+      {
+        Ok(CommunityFollowerState::Accepted)
+      } else {
+        Ok(CommunityFollowerState::ApprovalRequired)
+      }
+    }
+    _ => Err(LemmyErrorType::NotFound.into()),
   }
 }

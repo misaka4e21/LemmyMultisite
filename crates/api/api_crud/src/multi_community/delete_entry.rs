@@ -48,7 +48,7 @@ pub async fn delete_multi_community_entry(
         SiteView::read_system_account(&mut context.pool(), tenant.local_site()).await?;
       CommunityActions::unfollow(&mut context.pool(), multicomm_follower.id, community.id).await?;
       ActivityChannel::submit_activity(
-        SendActivityData::FollowCommunity(community, local_user_view.person.clone(), false),
+        SendActivityData::FollowCommunity(community, multicomm_follower, false),
         &context,
       )?;
     }

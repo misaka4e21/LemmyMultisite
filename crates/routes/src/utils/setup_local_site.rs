@@ -220,6 +220,10 @@ async fn create_local_site(pool: &mut DbPool<'_>, settings: &Settings) -> LemmyR
         .collect();
       let name = format!("lemmy_{}", r);
       let form = PersonInsertForm {
+        ap_id: Some(Person::generate_local_actor_url(
+          &name,
+          &settings.get_protocol_and_hostname(),
+        )?),
         private_key: site.private_key.map(SensitiveString::into_inner),
         inbox_url: Some(site.inbox_url),
         bot_account: Some(true),

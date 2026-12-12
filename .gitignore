@@ -44,3 +44,5 @@ docker/imports/
 docker/docker-compose.test.yml
 docker/lemmy.test.hjson
 docker/.env.discourse.example.local
+
+bak

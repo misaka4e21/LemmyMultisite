@@ -1,0 +1,20 @@
+# Use with docker-compose.test.yml to build and run the local backend.
+services:
+  lemmy:
+    image: lemmymultisite-backend:local
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        RUST_RELEASE_MODE: debug
+
+  discourse-import:
+    image: lemmymultisite-backend:local
+    pull_policy: never
+    # Use the importer in the image instead of the host release binary.
+    volumes: !override
+      - ${DISCOURSE_IMPORT_DIR:-./imports}:/imports:ro,Z
+      - ./lemmy.test.hjson:/config/config.hjson:ro,Z
+      - ./discourse-pre-restore.sql:/config/discourse-pre-restore.sql:ro,Z
+      - ./plugins:/plugins:ro,Z

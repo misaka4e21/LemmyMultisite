@@ -58,6 +58,23 @@ Discourse backup archive under `docker/imports/` (or set
 `docker compose -f docker-compose.test.yml up -d`; run the importer with
 `docker compose -f docker-compose.test.yml --profile discourse-import run --rm discourse-import`.
 
+To develop the backend with a locally built image, add the local override. It
+uses the debug profile and the Dockerfile's BuildKit cache; the frontend and
+other service images are unchanged. Compose 2.24.4 or newer is required for
+the override's `!override` volume tag.
+
+```bash
+docker compose -f docker-compose.test.yml -f docker-compose.test.local.yml build lemmy
+docker compose -f docker-compose.test.yml -f docker-compose.test.local.yml up -d
+```
+
+After changing Rust code, rerun both commands to build the image and recreate
+the service. The first build can take a long time; subsequent builds reuse the
+local builder's cache. The override also makes `discourse-import` use the
+importer in that same image instead of a host `target/release` binary. To run
+it, use the same two `-f` options with `--profile discourse-import run --rm
+discourse-import`. Omit the override to return to the GHCR images.
+
 The same-origin public Nginx proxy serves the frontend and forwards API, media,
 discovery, and ActivityPub requests to Lemmy.
 

@@ -958,3 +958,22 @@ fn create_post_items(
 
   Ok(items)
 }
+
+#[cfg(test)]
+mod tests {
+  use super::markdown_to_html;
+
+  #[test]
+  fn renders_bbcode_in_feed_descriptions() {
+    let details = markdown_to_html("[details=Summary]\nbody\n[/details]");
+    assert!(details.contains("<details>"));
+    assert!(details.contains("<summary>Summary</summary>"));
+
+    let spoiler = markdown_to_html("[spoiler]\nhidden\n[/spoiler]");
+    assert!(spoiler.contains("<div class=\"spoiler\">"));
+
+    let inline = markdown_to_html("[b]bold[/b] [u]under[/u]");
+    assert!(inline.contains("<strong>bold</strong>"));
+    assert!(inline.contains("<u>under</u>"));
+  }
+}

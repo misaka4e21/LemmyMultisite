@@ -66,7 +66,7 @@ use lemmy_utils::{
   utils::{
     markdown::{
       code_links::clean_urls_skip_code_links, image_links::markdown_rewrite_image_links,
-      markdown_check_for_blocked_urls,
+      markdown_check_for_blocked_urls, normalize_bbcode,
     },
     slurs::remove_slurs,
     validation::build_and_check_regex,
@@ -990,10 +990,7 @@ pub async fn process_markdown(
   local_site: &LocalSite,
   context: &Data<LemmyContext>,
 ) -> LemmyResult<String> {
-  let text = remove_slurs(text, slur_regex);
-  let text = clean_urls_skip_code_links(&text);
-
-  markdown_check_for_blocked_urls(&text, url_blocklist)?;
+  let text = process_markdown_text(text, slur_regex, url_blocklist)?;
 
   if local_site.image_mode == ImageMode::ProxyAllImages {
     let (text, links) =
@@ -1018,6 +1015,18 @@ pub async fn process_markdown(
   } else {
     Ok(text)
   }
+}
+
+pub fn process_markdown_text(
+  text: &str,
+  slur_regex: &Regex,
+  url_blocklist: &RegexSet,
+) -> LemmyResult<String> {
+  let text = normalize_bbcode(text);
+  let text = remove_slurs(&text, slur_regex);
+  let text = clean_urls_skip_code_links(&text);
+  markdown_check_for_blocked_urls(&text, url_blocklist)?;
+  Ok(text)
 }
 
 pub async fn process_markdown_opt(
@@ -1423,6 +1432,31 @@ mod tests {
     );
 
     test_data.delete(&mut context.pool()).await?;
+    Ok(())
+  }
+
+  #[test]
+  fn test_process_markdown_normalizes_bbcode() -> LemmyResult<()> {
+    let slur_regex = Regex::new("never-match-a-slur")?;
+    let url_blocklist = RegexSet::new(Vec::<String>::new())?;
+    let source = "[url=https://example.org]Example[/url]\n\n[img]/pictrs/image/example.png[/img]\n\n[spoiler]hidden[/spoiler]";
+
+    let processed = process_markdown_text(source, &slur_regex, &url_blocklist)?;
+
+    assert!(processed.contains("[Example](<https://example.org/>)"));
+    assert!(processed.contains("![](</pictrs/image/example.png>)"));
+    assert!(processed.contains("[spoiler]hidden[/spoiler]"));
+
+    let blocked_hosts = RegexSet::new([r"blocked\.example"])?;
+    assert!(
+      process_markdown_text(
+        "[url=https://blocked.example]x[/url]",
+        &slur_regex,
+        &blocked_hosts
+      )
+      .is_err()
+    );
+
     Ok(())
   }
 

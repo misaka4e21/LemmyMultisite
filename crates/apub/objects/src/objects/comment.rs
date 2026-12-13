@@ -341,4 +341,16 @@ pub(crate) mod tests {
     assert_eq!(parsed, "**hello**\n");
     Ok(())
   }
+
+  #[test]
+  fn test_bbcode_rendering_for_activitypub() {
+    let html = markdown_to_html(
+      "[details=Summary]\nbody\n[/details]\n\n[spoiler]\nhidden\n[/spoiler]\n\n[quote=\"alice, post:1\"]hello[/quote]\n\n[b]bold[/b]",
+    );
+    assert!(html.contains("<details>"));
+    assert!(html.contains("<summary>Summary</summary>"));
+    assert!(html.contains("<div class=\"spoiler\">"));
+    assert!(html.contains("<blockquote class=\"bbcode-quote\">"));
+    assert!(html.contains("<strong>bold</strong>"));
+  }
 }

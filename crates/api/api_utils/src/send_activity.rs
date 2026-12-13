@@ -167,6 +167,7 @@ mod tests {
   use super::{ActivityChannel, SendActivityData};
   use crate::context::LemmyContext;
   use activitypub_federation::config::FederationConfig;
+  use lemmy_db_schema::test_data::TestData;
   use lemmy_db_schema_file::{PersonId, newtypes::CommunityId};
   use lemmy_utils::error::LemmyResult;
   use serial_test::serial;
@@ -175,6 +176,7 @@ mod tests {
   #[serial]
   async fn outgoing_queue_keeps_request_context() -> LemmyResult<()> {
     let base = LemmyContext::init_test_context().await;
+    let test_data = TestData::create(&mut base.pool()).await?;
     let first = FederationConfig::builder()
       .domain("first.example")
       .app_data(base.app_data().clone())
@@ -194,6 +196,7 @@ mod tests {
     for context in [&first, &second] {
       ActivityChannel::submit_activity(
         SendActivityData::PrivateCommunityAcceptFollower {
+          moderator: test_data.person.clone(),
           community_id: CommunityId(1),
           person_id: PersonId(1),
           follow_activity_id: None,
@@ -205,6 +208,7 @@ mod tests {
     let (_, second_received) = ActivityChannel::retrieve_activity().await.unwrap();
     assert_eq!(first_received.domain(), "first.example");
     assert_eq!(second_received.domain(), "second.example");
+    test_data.delete(&mut base.pool()).await?;
     Ok(())
   }
 }

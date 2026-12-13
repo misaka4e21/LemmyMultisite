@@ -4,6 +4,8 @@ use markdown_it::MarkdownIt;
 use regex::RegexSet;
 use std::sync::LazyLock;
 pub mod code_links;
+pub mod bbcode;
+pub use bbcode::normalize_bbcode;
 mod identifier_rule;
 pub mod image_links;
 mod link_rule;
@@ -24,6 +26,7 @@ static MARKDOWN_PARSER: LazyLock<MarkdownIt> = LazyLock::new(|| {
   markdown_it_footnote::add(&mut parser);
   link_rule::add(&mut parser);
   identifier_rule::add(&mut parser);
+  bbcode::add(&mut parser);
 
   parser
 });

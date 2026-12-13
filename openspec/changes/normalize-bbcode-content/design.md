@@ -25,7 +25,7 @@ The backend uses the Rust `markdown-it` crate, whose parser builds an AST direct
 - Change the frontend repository.
 - Add email-specific elision of hidden content.
 - Support BBCode tags outside the frontend set.
-- Render BBCode in post titles, community names, or other plain-text fields.
+- Normalize BBCode in post titles, community names, or other plain-text fields.
 
 ## Decisions
 
@@ -49,11 +49,11 @@ The normalizer and fallback renderer share this parser. A tag is accepted only w
 
 The normalizer tokenizes the input into prose, fenced code, indented code, and inline code before parsing BBCode. Tags inside code regions remain literal.
 
-The fallback renderer relies on rule order. The block rule is registered after the fenced-code rule and before the paragraph rule. The inline rule is registered after the Markdown link and image rules. A block tag that appears mid-line is promoted by a small core rule that splits the paragraph, matching the frontend block rule's behavior.
+The fallback renderer relies on rule order. The block rule is registered after the fenced-code rule and before the paragraph rule. The inline rule is registered after the Markdown link and image rules. Line-start block tags use the block rule. A block tag that appears mid-line is handled by the inline rule and renders its block element in place.
 
 ### Exactness model
 
-The normalizer builds a small AST with text, tag, and code nodes. Each node reports whether it can be rendered exactly. A parent node converts only when each fallback child is legal inside the target Markdown construct. When a node cannot convert, the normalizer emits its original source slice.
+The normalizer walks the source with a recursive parser that keeps byte spans for text, tag, and code segments. Each tag reports whether it can be rendered exactly. A parent converts only when each fallback child is legal inside the target Markdown construct. When a segment cannot convert, the normalizer emits its original source slice.
 
 The conversion table is:
 
@@ -120,6 +120,8 @@ Add round-trip tests for each exact conversion and fallback tests for each inexa
 - [Details titles render differently in backend and frontend] -> Convert only plain-text titles and send all other titles through the fallback renderer.
 - [Hidden content appears in email] -> Keep disclosure and spoiler markup distinct now, and add an email-specific elision pass later if operators need it.
 - [Historical BBCode images are not proxied or tracked] -> Render them directly for old content and document the limitation. New content is normalized before image handling.
+- [Historical BBCode links bypass the site URL blocklist at render time] -> The write path applies the blocklist. Historical rows stay unchanged by design, so an old blocked link can still render until an operator removes it.
+- [Email titles pass through the shared Markdown renderer] -> A title containing BBCode can render as formatted HTML in email. Titles are not normalized or rewritten.
 - [Content is parsed on write and again on render] -> The write path runs once per save. The render path only enters BBCode parsing when the content contains an opening bracket.
 
 ## Migration Plan

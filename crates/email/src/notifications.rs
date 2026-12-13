@@ -180,6 +180,7 @@ pub fn send_notification_email(
 mod tests {
   use super::{NotificationEmailData, should_send_email};
   use lemmy_db_schema_file::enums::ModlogKind;
+  use lemmy_utils::utils::markdown::markdown_to_html;
 
   #[test]
   fn banned_user_only_gets_ban_email() {
@@ -202,5 +203,16 @@ mod tests {
     };
     assert!(!should_send_email(true, true, &remove_post));
     assert!(should_send_email(false, true, &remove_post));
+  }
+
+  #[test]
+  fn renders_bbcode_disclosure_and_spoiler() {
+    let details = markdown_to_html("[details=Summary]\nbody\n[/details]");
+    assert!(details.contains("<details>"));
+    assert!(details.contains("<summary>Summary</summary>"));
+
+    let spoiler = markdown_to_html("[spoiler]\nhidden\n[/spoiler]");
+    assert!(spoiler.contains("<div class=\"spoiler\">"));
+    assert!(!spoiler.contains("<details>"));
   }
 }

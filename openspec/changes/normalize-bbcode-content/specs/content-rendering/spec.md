@@ -36,7 +36,7 @@ BBCode inside fenced code blocks, indented code blocks, and inline code spans SH
 The system SHALL convert inline `[code]` to a code span and block `[code]` to a fenced code block when the chosen delimiter preserves the content exactly. It SHALL choose a delimiter longer than any matching run inside the content.
 
 #### Scenario: Convert inline code
-- **WHEN** content contains `[code]example[/code]` on one line
+- **WHEN** content places `[code]example[/code]` within a line of prose
 - **THEN** the stored content contains a Markdown code span with the same text
 
 #### Scenario: Convert a multiline code block
@@ -130,7 +130,7 @@ A `[details]` that remains BBCode SHALL render as native `<details>` with an opt
 - **THEN** the HTML details element carries the `open` attribute
 
 ### Requirement: BBCode URL safety
-BBCode link and image sources SHALL use the same scheme and blocklist policy as Markdown links and images. A disallowed scheme or blocked URL SHALL NOT become an active link or image in rendered HTML.
+BBCode link and image sources SHALL use the same scheme policy as Markdown links and images. The content write path SHALL apply the site URL blocklist before storing BBCode links and images. A disallowed scheme SHALL NOT become an active link or image in rendered HTML.
 
 #### Scenario: Reject a script URL
 - **WHEN** content contains `[url=javascript:alert(1)]x[/url]` or `[img]javascript:alert(1)[/img]`
@@ -138,7 +138,7 @@ BBCode link and image sources SHALL use the same scheme and blocklist policy as 
 
 #### Scenario: Apply the URL blocklist
 - **WHEN** a BBCode link targets a blocked host
-- **THEN** the existing URL blocklist policy rejects or neutralizes it
+- **THEN** the content write path rejects it before storage
 
 ### Requirement: Historical content remains unchanged
 The change SHALL NOT rewrite stored content. Existing BBCode SHALL continue to render through the fallback renderer and the frontend.

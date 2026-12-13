@@ -131,6 +131,10 @@ pub struct LocalSite {
   pub file_upload_disabled: bool,
   pub file_max_upload_size_bytes: i64,
   pub file_allowed_mime_types: Vec<String>,
+  /// Number of IP history rows retained per local account.
+  pub ip_history_limit: i32,
+  /// Whether site administrators must log in from an allow_admin rule.
+  pub admin_ip_allowlist_enabled: bool,
 }
 
 #[derive(Clone, derive_new::new)]
@@ -222,6 +226,10 @@ pub struct LocalSiteInsertForm {
   pub image_upload_disabled: Option<bool>,
   #[new(default)]
   pub max_invites_per_user_allowed: Option<i32>,
+  #[new(default)]
+  pub ip_history_limit: Option<i32>,
+  #[new(default)]
+  pub admin_ip_allowlist_enabled: Option<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -271,4 +279,6 @@ pub struct LocalSiteUpdateForm {
   pub file_upload_disabled: Option<bool>,
   pub file_max_upload_size_bytes: Option<i64>,
   pub file_allowed_mime_types: Option<Vec<String>>,
+  pub ip_history_limit: Option<i32>,
+  pub admin_ip_allowlist_enabled: Option<bool>,
 }

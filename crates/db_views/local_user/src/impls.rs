@@ -3,14 +3,18 @@ use actix_web::{FromRequest, HttpMessage, HttpRequest, dev::Payload};
 use diesel::{
   BoolExpressionMethods, ExpressionMethods, NullableExpressionMethods, QueryDsl, SelectableHelper,
   TextExpressionMethods,
+  dsl::{exists, sql},
+  sql_types::{Bool, Inet},
 };
 use diesel_async::RunQueryDsl;
 use i_love_jesus::asc_if;
+use ipnet::IpNet;
 use lemmy_db_schema::{
   LocalUserSortType,
   source::{
     instance::Instance,
     local_user::{LocalUser, LocalUserInsertForm},
+    login_token::LoginToken,
     person::{Person, PersonInsertForm, person_keys},
   },
 };
@@ -19,7 +23,7 @@ use lemmy_db_schema_file::{
   aliases::creator_home_instance_actions,
   joins::creator_home_instance_actions_join,
   newtypes::{LocalSiteId, LocalUserId, OAuthProviderId},
-  schema::{instance_actions, local_user, oauth_account, person},
+  schema::{instance_actions, local_user, login_token, oauth_account, person},
 };
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
@@ -184,15 +188,44 @@ pub struct LocalUserQuery {
   pub local_site_id: LocalSiteId,
   pub search_term: Option<String>,
   pub banned_only: Option<bool>,
+  pub ip: Option<IpNet>,
+  pub registration_ip: Option<IpNet>,
+  pub same_ip_person_id: Option<PersonId>,
+  pub exclude_person_id: Option<PersonId>,
   pub page_cursor: Option<PaginationCursor>,
   pub limit: Option<i64>,
   pub sort: Option<LocalUserSortType>,
 }
 
 impl LocalUserQuery {
+  async fn resolve_ip(
+    &self,
+    pool: &mut DbPool<'_>,
+  ) -> LemmyResult<(Option<IpNet>, Option<PersonId>)> {
+    if let Some(target_id) = self.same_ip_person_id {
+      let target = LocalUserView::read_person_for_site(pool, target_id, self.local_site_id).await?;
+      let ip = LoginToken::latest_non_feed_ip(pool, target.local_user.id).await?;
+      let Some(ip) = ip else {
+        return Ok((None, Some(target_id)));
+      };
+      Ok((Some(ip), Some(target_id)))
+    } else {
+      Ok((self.ip, self.exclude_person_id))
+    }
+  }
+
   // TODO: add filters and sorts
   pub async fn list(self, pool: &mut DbPool<'_>) -> LemmyResult<PagedResponse<LocalUserView>> {
     let limit = self.limit.unwrap_or(i64::MAX);
+    let (ip, exclude_person_id) = self.resolve_ip(pool).await?;
+    if self.same_ip_person_id.is_some() && ip.is_none() {
+      return Ok(PagedResponse {
+        items: vec![],
+        next_page: None,
+        prev_page: None,
+      });
+    }
+
     let mut query = LocalUserView::joins()
       .filter(local_user::local_site_id.eq(self.local_site_id))
       .filter(person::deleted.eq(false))
@@ -229,6 +262,24 @@ impl LocalUserQuery {
       );
     }
 
+    if let Some(ip) = ip {
+      query = query.filter(exists(
+        login_token::table
+          .filter(login_token::user_id.eq(local_user::id))
+          .filter(login_token::feed_only.eq(false))
+          .filter(sql::<Bool>("login_token.ip_address <<= ").bind::<Inet, _>(ip)),
+      ));
+    }
+
+    if let Some(registration_ip) = self.registration_ip {
+      query = query
+        .filter(sql::<Bool>("local_user.registration_ip <<= ").bind::<Inet, _>(registration_ip));
+    }
+
+    if let Some(exclude_person_id) = exclude_person_id {
+      query = query.filter(person::id.ne(exclude_person_id));
+    }
+
     // Only sort by ascending for Old
     let sort = self.sort.unwrap_or_default();
     let sort_direction = asc_if(sort == LocalUserSortType::Old);
@@ -242,6 +293,71 @@ impl LocalUserQuery {
     let conn = &mut get_conn(pool).await?;
     let res = paginated_query.load::<LocalUserView>(conn).await?;
     paginate_response(res, limit, self.page_cursor)
+  }
+
+  pub async fn count(self, pool: &mut DbPool<'_>) -> LemmyResult<i64> {
+    let (ip, exclude_person_id) = self.resolve_ip(pool).await?;
+    if self.same_ip_person_id.is_some() && ip.is_none() {
+      return Ok(0);
+    }
+
+    let mut query = LocalUserView::joins()
+      .filter(local_user::local_site_id.eq(self.local_site_id))
+      .filter(person::deleted.eq(false))
+      .into_boxed();
+
+    if self.banned_only.unwrap_or_default() {
+      let actions = creator_home_instance_actions;
+      query = query.filter(
+        actions
+          .field(instance_actions::received_ban_at)
+          .is_not_null()
+          .and(
+            actions
+              .field(instance_actions::ban_expires_at)
+              .is_null()
+              .or(
+                actions
+                  .field(instance_actions::ban_expires_at)
+                  .gt(now().nullable()),
+              ),
+          ),
+      );
+    }
+
+    if let Some(search_term) = self.search_term.filter(|term| !term.trim().is_empty()) {
+      let search_pattern = format!("%{}%", search_term.trim().to_lowercase());
+      query = query.filter(
+        lower(person::name)
+          .like(search_pattern.clone())
+          .or(lower(coalesce(local_user::email, "")).like(search_pattern)),
+      );
+    }
+
+    if let Some(ip) = ip {
+      query = query.filter(exists(
+        login_token::table
+          .filter(login_token::user_id.eq(local_user::id))
+          .filter(login_token::feed_only.eq(false))
+          .filter(sql::<Bool>("login_token.ip_address <<= ").bind::<Inet, _>(ip)),
+      ));
+    }
+
+    if let Some(registration_ip) = self.registration_ip {
+      query = query
+        .filter(sql::<Bool>("local_user.registration_ip <<= ").bind::<Inet, _>(registration_ip));
+    }
+
+    if let Some(exclude_person_id) = exclude_person_id {
+      query = query.filter(person::id.ne(exclude_person_id));
+    }
+
+    let conn = &mut get_conn(pool).await?;
+    query
+      .count()
+      .get_result::<i64>(conn)
+      .await
+      .map_err(Into::into)
   }
 }
 

@@ -94,6 +94,12 @@ pub enum LemmyErrorType {
   TotpAlreadyEnabled,
   BlockedUrl,
   InvalidUrl,
+  InvalidIpAddress,
+  InvalidIpHistoryLimit,
+  IpBlocked,
+  ScreenedIpRuleExists,
+  AdminIpAllowlistRequiresRule,
+  ScreenedIpLastAllowAdminRule,
   EmailSendFailed,
   Slurs,
   RegistrationDenied(String),
@@ -245,7 +251,8 @@ cfg_select! {
           | LemmyErrorType::NotAModerator
           | LemmyErrorType::NotAnAdmin
           | LemmyErrorType::NotAModOrAdmin
-          | LemmyErrorType::NotHigherAdmin => actix_web::http::StatusCode::FORBIDDEN,
+          | LemmyErrorType::NotHigherAdmin
+          | LemmyErrorType::IpBlocked => actix_web::http::StatusCode::FORBIDDEN,
           LemmyErrorType::NotFound => actix_web::http::StatusCode::NOT_FOUND,
           LemmyErrorType::FileNotFound => actix_web::http::StatusCode::NOT_FOUND,
           LemmyErrorType::FileTooLarge => actix_web::http::StatusCode::PAYLOAD_TOO_LARGE,

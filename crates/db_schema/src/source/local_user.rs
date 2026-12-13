@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use ipnet::IpNet;
 #[cfg(feature = "full")]
 use lemmy_db_schema_file::schema::local_user;
 use lemmy_db_schema_file::{
@@ -91,6 +92,12 @@ pub struct LocalUser {
   /// Controls invitations and direct additions to communities.
   #[serde(default = "default_community_invitation_preference")]
   pub community_invitation_preference: String,
+  /// Address recorded when the account was created.
+  #[serde(skip)]
+  pub registration_ip: Option<IpNet>,
+  /// Most recent successful login address.
+  #[serde(skip)]
+  pub last_ip: Option<IpNet>,
 }
 
 fn default_community_invitation_preference() -> String {
@@ -176,6 +183,8 @@ pub struct LocalUserInsertForm {
   pub low_bandwidth_mode: Option<LowBandwidthMode>,
   #[new(default)]
   pub community_invitation_preference: Option<String>,
+  #[new(default)]
+  pub registration_ip: Option<IpNet>,
 }
 
 #[derive(Clone, Default)]
@@ -219,4 +228,6 @@ pub struct LocalUserUpdateForm {
   pub show_media: Option<bool>,
   pub low_bandwidth_mode: Option<LowBandwidthMode>,
   pub community_invitation_preference: Option<String>,
+  pub registration_ip: Option<Option<IpNet>>,
+  pub last_ip: Option<Option<IpNet>>,
 }

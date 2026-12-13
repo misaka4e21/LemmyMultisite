@@ -8,7 +8,8 @@ use diesel::{
   dsl::{IntervalDsl, insert_into, not},
   result::Error,
 };
-use diesel_async::RunQueryDsl;
+use diesel_async::{RunQueryDsl, pg::AsyncPgConnection};
+use ipnet::IpNet;
 use lemmy_db_schema_file::{
   PersonId,
   newtypes::{CommunityId, LanguageId, LocalSiteId, LocalUserId},
@@ -25,6 +26,18 @@ use lemmy_diesel_utils::{
 use lemmy_utils::error::{LemmyErrorExt, LemmyErrorType, LemmyResult};
 
 impl LocalUser {
+  pub async fn update_last_ip_in_conn(
+    conn: &mut AsyncPgConnection,
+    local_user_id: LocalUserId,
+    ip: IpNet,
+  ) -> LemmyResult<Self> {
+    diesel::update(local_user::table.find(local_user_id))
+      .set(local_user::last_ip.eq(Some(ip)))
+      .get_result(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::CouldntUpdate)
+  }
+
   pub async fn create(
     pool: &mut DbPool<'_>,
     form: &LocalUserInsertForm,
@@ -151,6 +164,23 @@ impl LocalUser {
       .get_result::<Self>(conn)
       .await
       .with_lemmy_type(LemmyErrorType::CouldntUpdate)
+  }
+
+  pub async fn update_for_site_in_conn(
+    conn: &mut AsyncPgConnection,
+    local_user_id: LocalUserId,
+    local_site_id: LocalSiteId,
+    form: &LocalUserUpdateForm,
+  ) -> LemmyResult<Self> {
+    diesel::update(
+      local_user::table
+        .filter(local_user::id.eq(local_user_id))
+        .filter(local_user::local_site_id.eq(local_site_id)),
+    )
+    .set(form)
+    .get_result(conn)
+    .await
+    .with_lemmy_type(LemmyErrorType::CouldntUpdate)
   }
 
   pub async fn upgrade_password_hash(

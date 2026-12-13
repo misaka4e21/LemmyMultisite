@@ -165,8 +165,10 @@ diesel = { version = "2.3.14", features = [
   "64-column-tables",
   "128-column-tables",
   "chrono",
+  "ipnet-address",
   "postgres",
   "serde_json",
+  "time",
   "uuid",
 ] }
 diesel_migrations = "2.3.2"
@@ -185,6 +187,9 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-actix-web = { version = "0.7.26", default-features = false }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 url = { version = "2.5.8", features = ["serde"] }
+ipnet = { version = "2.12.2", features = ["serde"] }
+time = { version = "0.3.55", features = ["serde", "serde-human-readable"] }
+jiff-chrono-conversions = "0.1.1"
 reqwest = { version = "0.13.5", default-features = false, features = [
   "gzip",
   "json",

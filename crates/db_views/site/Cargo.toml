@@ -46,6 +46,9 @@ ts-rs = [
 
 [dependencies]
 lemmy_db_schema = { workspace = true }
+chrono.workspace = true
+ipnet.workspace = true
+time.workspace = true
 lemmy_utils = { workspace = true, optional = true }
 lemmy_db_schema_file = { workspace = true }
 moka = { workspace = true }

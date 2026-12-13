@@ -80,8 +80,13 @@ use lemmy_api::{
     admin_allow_instance::admin_allow_instance,
     admin_block_instance::admin_block_instance,
     admin_change_username::admin_change_username,
+    admin_disable_user_totp::admin_disable_user_totp,
     admin_get_user::admin_get_user,
+    admin_get_user_security::admin_get_user_security,
+    admin_list_security_logs::admin_list_security_logs,
     admin_list_users::admin_list_users,
+    admin_logout_user::admin_logout_user,
+    admin_same_ip::admin_same_ip,
     federated_instances::get_federated_instances,
     list_all_media::list_all_media,
     mod_log::get_mod_log,
@@ -92,6 +97,7 @@ use lemmy_api::{
       approve::approve_registration_application, get::get_registration_application,
       list::list_registration_applications,
     },
+    screened_ips::{create_screened_ip, delete_screened_ip, edit_screened_ip, list_screened_ips},
   },
 };
 use lemmy_api_crud::{
@@ -436,6 +442,21 @@ pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
           .route("/ban", post().to(ban_from_site))
           .route("/users", get().to(admin_list_users))
           .route("/users/{person_id}", get().to(admin_get_user))
+          .route(
+            "/users/{person_id}/security",
+            get().to(admin_get_user_security),
+          )
+          .route("/users/{person_id}/logout", post().to(admin_logout_user))
+          .route(
+            "/users/{person_id}/disable_2fa",
+            post().to(admin_disable_user_totp),
+          )
+          .route("/users/{person_id}/same_ip", get().to(admin_same_ip))
+          .route("/security_logs", get().to(admin_list_security_logs))
+          .route("/screened_ips", get().to(list_screened_ips))
+          .route("/screened_ips", post().to(create_screened_ip))
+          .route("/screened_ips/{id}", put().to(edit_screened_ip))
+          .route("/screened_ips/{id}", delete().to(delete_screened_ip))
           .route("/username", put().to(admin_change_username))
           .service(
             scope("/instance")

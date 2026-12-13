@@ -401,6 +401,41 @@ pub enum NotificationType {
 #[cfg_attr(feature = "full", derive(DbEnum))]
 #[cfg_attr(
   feature = "full",
+  ExistingTypePath = "crate::schema::sql_types::AdminActionKind"
+)]
+#[cfg_attr(feature = "full", DbValueStyle = "verbatim")]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+/// Actions recorded in the site administrator action log.
+pub enum AdminActionKind {
+  #[default]
+  LogoutUser,
+  DisableTwoFactor,
+  CreateScreenedIp,
+  UpdateScreenedIp,
+  DeleteScreenedIp,
+}
+
+#[derive(Display, Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "full", derive(DbEnum))]
+#[cfg_attr(
+  feature = "full",
+  ExistingTypePath = "crate::schema::sql_types::ScreenedIpAction"
+)]
+#[cfg_attr(feature = "full", DbValueStyle = "verbatim")]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub enum ScreenedIpAction {
+  #[default]
+  Block,
+  Allow,
+  AllowAdmin,
+}
+
+#[derive(Display, Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "full", derive(DbEnum))]
+#[cfg_attr(
+  feature = "full",
   ExistingTypePath = "crate::schema::sql_types::ModlogKind"
 )]
 #[cfg_attr(feature = "full", DbValueStyle = "verbatim")]

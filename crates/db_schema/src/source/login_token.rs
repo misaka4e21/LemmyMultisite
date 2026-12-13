@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use ipnet::IpNet;
 use lemmy_db_schema_file::newtypes::LocalUserId;
 #[cfg(feature = "full")]
 use lemmy_db_schema_file::schema::login_token;
@@ -25,6 +26,8 @@ pub struct LoginToken {
   /// IP address where login was made from, allows invalidating logins by IP address.
   /// Could be stored in truncated format, or store derived information for better privacy.
   pub ip: Option<String>,
+  /// Typed form of the login IP address for range matching.
+  pub ip_address: Option<IpNet>,
   pub user_agent: Option<String>,
   /// If true, this token is only for RSS feed endpoints (max one per user)
   #[serde(skip)]
@@ -37,6 +40,7 @@ pub struct LoginTokenCreateForm {
   pub token: SensitiveString,
   pub user_id: LocalUserId,
   pub ip: Option<String>,
+  pub ip_address: Option<IpNet>,
   pub user_agent: Option<String>,
   pub feed_only: bool,
 }

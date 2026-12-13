@@ -300,6 +300,8 @@ mod tests {
         low_bandwidth_mode: sara_local_user.low_bandwidth_mode,
         local_site_id: sara_local_user.local_site_id,
         community_invitation_preference: sara_local_user.community_invitation_preference.clone(),
+        registration_ip: sara_local_user.registration_ip,
+        last_ip: sara_local_user.last_ip,
       },
       creator: Person {
         id: sara_person.id,

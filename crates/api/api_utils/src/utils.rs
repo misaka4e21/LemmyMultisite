@@ -40,13 +40,8 @@ use lemmy_db_schema::{
 use lemmy_db_schema_file::{
   InstanceId, PersonId,
   enums::{
-    CommentSortType,
-    CommunityFollowerState,
-    ImageMode,
-    ListingType,
-    PostSortType,
-    RegistrationMode,
-    VoteSettings,
+    CommentSortType, CommunityFollowerState, ImageMode, ListingType, PostSortType,
+    RegistrationMode, VoteSettings,
   },
   newtypes::{CommunityId, CommunityTagId, LocalSiteId, ModlogId, PostId, PostOrCommentId},
 };
@@ -74,7 +69,12 @@ use lemmy_utils::{
 };
 use moka::future::Cache;
 use regex::{Regex, RegexSet, escape};
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+  collections::HashSet,
+  net::{IpAddr, SocketAddr},
+  str::FromStr,
+  sync::LazyLock,
+};
 use totp_rs::{Secret, Totp};
 use url::{ParseError, Url};
 use urlencoding::encode;
@@ -1148,6 +1148,23 @@ pub fn read_auth_token(req: &HttpRequest) -> LemmyResult<Option<String>> {
   }
 }
 
+/// Return the client address from the request's forwarded address fields.
+pub fn client_ip(req: &HttpRequest) -> Option<IpAddr> {
+  req
+    .connection_info()
+    .realip_remote_addr()
+    .and_then(parse_client_ip)
+}
+
+/// Parse an address that may include a port or a comma-separated forwarded list.
+pub fn parse_client_ip(raw: &str) -> Option<IpAddr> {
+  let first = raw.split(',').next()?.trim();
+  if let Ok(ip) = IpAddr::from_str(first) {
+    return Some(ip);
+  }
+  SocketAddr::from_str(first).ok().map(|socket| socket.ip())
+}
+
 /// Returns error if new comment exceeds maximum depth.
 ///
 /// Top-level comments have a path like `0.123` where 123 is the comment id. At the second level
@@ -1271,6 +1288,31 @@ mod tests {
   use lemmy_db_schema_file::newtypes::{CommentId, LanguageId};
   use pretty_assertions::assert_eq;
   use serial_test::serial;
+
+  #[test]
+  fn test_parse_client_ip() {
+    assert_eq!(
+      Some("203.0.113.7".parse().unwrap()),
+      parse_client_ip("203.0.113.7")
+    );
+    assert_eq!(
+      Some("203.0.113.7".parse().unwrap()),
+      parse_client_ip("203.0.113.7:443")
+    );
+    assert_eq!(
+      Some("2001:db8::1".parse().unwrap()),
+      parse_client_ip("2001:db8::1")
+    );
+    assert_eq!(
+      Some("2001:db8::1".parse().unwrap()),
+      parse_client_ip("[2001:db8::1]:443")
+    );
+    assert_eq!(
+      Some("203.0.113.7".parse().unwrap()),
+      parse_client_ip("203.0.113.7, 10.0.0.1")
+    );
+    assert_eq!(None, parse_client_ip("not-an-ip"));
+  }
 
   #[tokio::test]
   #[serial]

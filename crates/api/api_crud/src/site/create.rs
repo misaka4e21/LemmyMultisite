@@ -134,6 +134,8 @@ pub async fn create_site(
     file_max_upload_size_bytes: data.file_max_upload_size_bytes,
     file_allowed_mime_types: data.file_allowed_mime_types.clone(),
     max_invites_per_user_allowed: data.max_invites_per_user_allowed,
+    ip_history_limit: data.ip_history_limit,
+    admin_ip_allowlist_enabled: data.admin_ip_allowlist_enabled,
   };
 
   LocalSite::update(&mut context.pool(), local_site.id, &local_site_form).await?;
@@ -184,6 +186,16 @@ pub async fn create_site(
 }
 
 fn validate_create_payload(local_site: &LocalSite, create_site: &CreateSite) -> LemmyResult<()> {
+  if let Some(limit) = create_site.ip_history_limit
+    && !(0..=100).contains(&limit)
+  {
+    return Err(LemmyErrorType::InvalidIpHistoryLimit.into());
+  }
+
+  if create_site.admin_ip_allowlist_enabled == Some(true) {
+    return Err(LemmyErrorType::AdminIpAllowlistRequiresRule.into());
+  }
+
   file_upload_policy_check(
     create_site.file_max_upload_size_bytes,
     create_site.file_allowed_mime_types.as_deref(),
@@ -233,6 +245,40 @@ mod tests {
   use lemmy_db_schema_file::enums::{ListingType, PostSortType, RegistrationMode};
   use lemmy_db_views_site::api::CreateSite;
   use lemmy_utils::error::LemmyErrorType;
+
+  #[test]
+  fn test_validate_ip_history_limit() {
+    let local_site = LocalSite::default();
+    for limit in [0, 10, 100] {
+      let payload = CreateSite {
+        name: "site_name".into(),
+        ip_history_limit: Some(limit),
+        ..Default::default()
+      };
+      assert!(validate_create_payload(&local_site, &payload).is_ok());
+    }
+    for limit in [-1, 101] {
+      let payload = CreateSite {
+        name: "site_name".into(),
+        ip_history_limit: Some(limit),
+        ..Default::default()
+      };
+      assert!(
+        validate_create_payload(&local_site, &payload)
+          .is_err_and(|error| error.error_type == LemmyErrorType::InvalidIpHistoryLimit)
+      );
+    }
+
+    let allowlist = CreateSite {
+      name: "site_name".into(),
+      admin_ip_allowlist_enabled: Some(true),
+      ..Default::default()
+    };
+    assert!(
+      validate_create_payload(&local_site, &allowlist)
+        .is_err_and(|error| error.error_type == LemmyErrorType::AdminIpAllowlistRequiresRule)
+    );
+  }
 
   #[test]
   fn test_validate_invalid_create_payload() {

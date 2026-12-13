@@ -2116,9 +2116,12 @@ dependencies = [
  "chrono",
  "diesel_derives",
  "downcast-rs 2.0.2",
+ "ipnet",
  "itoa",
+ "libc",
  "pq-sys",
  "serde_json",
+ "time",
  "uuid",
 ]
 
@@ -3464,6 +3467,9 @@ name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -3710,6 +3716,7 @@ dependencies = [
  "either",
  "elementtree",
  "futures",
+ "ipnet",
  "itertools 0.15.0",
  "jiff-chrono-conversions",
  "lemmy_api_crud",
@@ -3747,6 +3754,7 @@ dependencies = [
  "serde_json",
  "serial_test",
  "sitemap-rs",
+ "time",
  "tokio",
  "tracing",
  "url",
@@ -3821,6 +3829,7 @@ dependencies = [
  "diesel-async",
  "futures",
  "futures-util",
+ "ipnet",
  "lemmy_api_utils",
  "lemmy_apub_objects",
  "lemmy_db_schema 1.0.0-beta.3",
@@ -3921,6 +3930,7 @@ dependencies = [
  "extism-manifest",
  "futures",
  "infer 0.22.0",
+ "ipnet",
  "jsonwebtoken",
  "lemmy_db_schema 1.0.0-beta.3",
  "lemmy_db_schema_file",
@@ -4138,6 +4148,7 @@ dependencies = [
  "diesel_ltree",
  "hex",
  "i-love-jesus",
+ "ipnet",
  "lemmy_db_schema_file",
  "lemmy_diesel_utils",
  "lemmy_utils 1.0.0-beta.3",
@@ -4150,6 +4161,7 @@ dependencies = [
  "sha2 0.10.9",
  "strum 0.28.0",
  "subtle",
+ "time",
  "tokio",
  "ts-rs",
  "url",
@@ -4333,14 +4345,17 @@ dependencies = [
  "diesel",
  "diesel-async",
  "i-love-jesus",
+ "ipnet",
  "lemmy_db_schema 1.0.0-beta.3",
  "lemmy_db_schema_file",
  "lemmy_diesel_utils",
  "lemmy_utils 1.0.0-beta.3",
  "pretty_assertions",
  "serde",
+ "serde_json",
  "serde_with",
  "serial_test",
+ "time",
  "tokio",
  "ts-rs",
 ]
@@ -4625,11 +4640,13 @@ version = "1.0.0-beta.3"
 dependencies = [
  "activitypub_federation",
  "anyhow",
+ "chrono",
  "diesel",
  "diesel-async",
  "extism",
  "extism-convert",
  "i-love-jesus",
+ "ipnet",
  "lemmy_db_schema 1.0.0-beta.3",
  "lemmy_db_schema_file",
  "lemmy_db_views_comment",
@@ -4645,6 +4662,7 @@ dependencies = [
  "serde",
  "serde_with",
  "serial_test",
+ "time",
  "tokio",
  "ts-rs",
  "url",

@@ -8,12 +8,12 @@ use lemmy_api_utils::{
   tenant::TenantContext,
   utils::{
     check_email_verified, check_local_user_deleted, check_registration_application,
-    check_totp_2fa_valid,
+    check_totp_2fa_valid, client_ip,
   },
 };
 use lemmy_db_schema::{
   impls::password::{hash_password, is_legacy_password_hash, verify_password},
-  source::local_user::LocalUser,
+  source::{local_user::LocalUser, screened_ip::ScreenedIp},
 };
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_site::api::{Login, LoginResponse};
@@ -27,6 +27,12 @@ pub async fn login(
   tenant: TenantContext,
 ) -> LemmyResult<Json<LoginResponse>> {
   let site_view = tenant.site_view.clone();
+  let local_site = site_view.local_site.clone();
+  if let Some(ip) = client_ip(&req)
+    && ScreenedIp::is_blocked(&mut context.pool(), local_site.id, ip).await?
+  {
+    return Err(LemmyErrorType::IpBlocked.into());
+  }
   let password = data.password.clone();
 
   // Fetch that username / email
@@ -72,6 +78,13 @@ pub async fn login(
   // Check the totp if enabled
   if local_user_view.local_user.totp_2fa_enabled {
     check_totp_2fa_valid(&local_user_view, &data.totp_2fa_token, context.hostname())?;
+  }
+
+  if local_user_view.local_user.admin && local_site.admin_ip_allowlist_enabled {
+    let ip = client_ip(&req).ok_or(LemmyErrorType::IpBlocked)?;
+    if !ScreenedIp::is_admin_allowed(&mut context.pool(), local_site.id, ip).await? {
+      return Err(LemmyErrorType::IpBlocked.into());
+    }
   }
 
   if is_legacy_password_hash(&password_encrypted) {

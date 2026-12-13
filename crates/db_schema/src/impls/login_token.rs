@@ -2,11 +2,17 @@ use crate::{
   diesel::{ExpressionMethods, QueryDsl},
   source::login_token::{LoginToken, LoginTokenCreateForm},
 };
-use diesel::{OptionalExtension, delete, dsl::exists, insert_into, select};
-use diesel_async::RunQueryDsl;
+use diesel::{
+  OptionalExtension, delete,
+  dsl::{exists, sql},
+  insert_into, select,
+  sql_types::{Bool, Inet},
+};
+use diesel_async::{RunQueryDsl, pg::AsyncPgConnection};
+use ipnet::IpNet;
 use lemmy_db_schema_file::{
   newtypes::LocalUserId,
-  schema::login_token::{dsl::login_token, feed_only, user_id},
+  schema::login_token::{dsl::login_token, feed_only, ip_address, published_at, user_id},
 };
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
@@ -71,6 +77,60 @@ impl LoginToken {
       .with_lemmy_type(LemmyErrorType::NotFound)
   }
 
+  /// Return non-feed sessions newest first, with a bounded row count.
+  pub async fn list_recent(
+    pool: &mut DbPool<'_>,
+    user_id_: LocalUserId,
+    limit: i64,
+  ) -> LemmyResult<Vec<LoginToken>> {
+    let conn = &mut get_conn(pool).await?;
+
+    login_token
+      .filter(user_id.eq(user_id_))
+      .filter(feed_only.eq(false))
+      .order(published_at.desc())
+      .limit(limit)
+      .get_results(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::NotFound)
+  }
+
+  /// Return the most recent non-feed session address for a user.
+  pub async fn latest_non_feed_ip(
+    pool: &mut DbPool<'_>,
+    user_id_: LocalUserId,
+  ) -> LemmyResult<Option<IpNet>> {
+    let conn = &mut get_conn(pool).await?;
+    let result = login_token
+      .filter(user_id.eq(user_id_))
+      .filter(feed_only.eq(false))
+      .filter(ip_address.is_not_null())
+      .order(published_at.desc())
+      .select(ip_address)
+      .first::<Option<IpNet>>(conn)
+      .await
+      .optional()?;
+    Ok(result.flatten())
+  }
+
+  /// Check whether a user has a non-feed session inside the given address or range.
+  pub async fn exists_for_user_ip(
+    pool: &mut DbPool<'_>,
+    user_id_: LocalUserId,
+    filter: IpNet,
+  ) -> LemmyResult<bool> {
+    let conn = &mut get_conn(pool).await?;
+    select(exists(
+      login_token
+        .filter(user_id.eq(user_id_))
+        .filter(feed_only.eq(false))
+        .filter(sql::<Bool>("ip_address <<= ").bind::<Inet, _>(filter)),
+    ))
+    .get_result::<bool>(conn)
+    .await
+    .map_err(Into::into)
+  }
+
   /// Returns existing feed-only token for the user, if any.
   pub async fn read_feed_only(
     pool: &mut DbPool<'_>,
@@ -97,6 +157,13 @@ impl LoginToken {
   /// Invalidate all logins of given user on password reset/change, or account deletion.
   pub async fn invalidate_all(pool: &mut DbPool<'_>, user_id_: LocalUserId) -> LemmyResult<usize> {
     let conn = &mut get_conn(pool).await?;
+    Self::invalidate_all_in_conn(conn, user_id_).await
+  }
+
+  pub async fn invalidate_all_in_conn(
+    conn: &mut AsyncPgConnection,
+    user_id_: LocalUserId,
+  ) -> LemmyResult<usize> {
     delete(login_token.filter(user_id.eq(user_id_)))
       .execute(conn)
       .await
@@ -114,6 +181,7 @@ mod tests {
     login_token::{LoginToken, LoginTokenCreateForm},
     person::{Person, PersonInsertForm},
   };
+  use ipnet::IpNet;
   use lemmy_diesel_utils::{
     connection::build_db_pool_for_tests, sensitive::SensitiveString, traits::Crud,
   };
@@ -136,7 +204,8 @@ mod tests {
     let form = LoginTokenCreateForm {
       token: feed_token.clone(),
       user_id: local_user.id,
-      ip: None,
+      ip: Some("198.51.100.9".into()),
+      ip_address: Some("198.51.100.9/32".parse()?),
       user_agent: None,
       feed_only: true,
     };
@@ -146,7 +215,8 @@ mod tests {
     let form = LoginTokenCreateForm {
       token: normal_token.clone(),
       user_id: local_user.id,
-      ip: None,
+      ip: Some("203.0.113.7".into()),
+      ip_address: Some("203.0.113.7/32".parse()?),
       user_agent: None,
       feed_only: false,
     };
@@ -169,6 +239,29 @@ mod tests {
     let logins = LoginToken::list(pool, local_user.id).await?;
     assert_eq!(1, logins.len());
     assert_eq!(normal_token, logins[0].token);
+
+    let recent = LoginToken::list_recent(pool, local_user.id, 10).await?;
+    assert_eq!(1, recent.len());
+    assert_eq!(
+      Some("203.0.113.7/32".parse::<IpNet>()?),
+      recent[0].ip_address
+    );
+
+    let latest = LoginToken::latest_non_feed_ip(pool, local_user.id).await?;
+    assert_eq!(Some("203.0.113.7/32".parse::<IpNet>()?), latest);
+
+    assert!(
+      LoginToken::exists_for_user_ip(pool, local_user.id, "203.0.113.7/32".parse::<IpNet>()?)
+        .await?
+    );
+    assert!(
+      LoginToken::exists_for_user_ip(pool, local_user.id, "203.0.113.0/24".parse::<IpNet>()?)
+        .await?
+    );
+    assert!(
+      !LoginToken::exists_for_user_ip(pool, local_user.id, "203.0.114.0/24".parse::<IpNet>()?)
+        .await?
+    );
 
     Person::delete(pool, person.id).await?;
     Instance::delete(pool, instance.id).await?;

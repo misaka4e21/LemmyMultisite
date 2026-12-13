@@ -3,6 +3,7 @@ use activitypub_federation::{
 };
 use actix_web::{HttpRequest, HttpResponse, rt::time::sleep, web::Json};
 use diesel_async::{AsyncConnection, AsyncPgConnection};
+use ipnet::IpNet;
 use lemmy_api_utils::{
   claims::Claims,
   context::LemmyContext,
@@ -10,7 +11,7 @@ use lemmy_api_utils::{
   tenant::TenantContext,
   utils::{
     auth_cookie, check_email_verified, check_local_user_banned_or_deleted,
-    check_registration_application, check_totp_2fa_valid, generate_featured_url,
+    check_registration_application, check_totp_2fa_valid, client_ip, generate_featured_url,
     generate_followers_url, generate_inbox_url, generate_moderators_url, honeypot_check,
     password_length_check, slur_regex,
   },
@@ -30,6 +31,7 @@ use lemmy_db_schema::{
     person::{Person, PersonInsertForm},
     post::{Post, PostActions, PostInsertForm, PostLikeForm},
     registration_application::{RegistrationApplication, RegistrationApplicationInsertForm},
+    screened_ip::ScreenedIp,
   },
   traits::{ApubActor, Likeable},
 };
@@ -81,6 +83,11 @@ pub async fn register(
   let pool = &mut context.pool();
   let site_view = tenant.site_view.clone();
   let local_site = site_view.local_site.clone();
+  if let Some(ip) = client_ip(&req)
+    && ScreenedIp::is_blocked(&mut context.pool(), local_site.id, ip).await?
+  {
+    return Err(LemmyErrorType::IpBlocked.into());
+  }
   let require_registration_application =
     local_site.registration_mode == RegistrationMode::RequireApplication;
   let token = data.token.as_deref();
@@ -159,6 +166,7 @@ pub async fn register(
   let conn = &mut get_conn(pool).await?;
   let tx_data = data.clone();
   let tx_context = context.clone();
+  let registration_ip = client_ip(&req).map(IpNet::from);
   let user = conn
     .transaction::<LocalUserView, LemmyError, _>(async |conn| {
       // We have to create both a person, and local_user
@@ -170,6 +178,7 @@ pub async fn register(
         show_nsfw: Some(show_nsfw),
         accepted_application,
         invited_by_local_user_id: local_user_invite.as_ref().map(|inv| inv.local_user_id),
+        registration_ip,
         ..LocalUserInsertForm::new(
           person.id,
           site_view.local_site.id,
@@ -272,6 +281,11 @@ pub async fn authenticate_with_oauth(
   let pool = &mut context.pool();
   let site_view = tenant.site_view.clone();
   let local_site = site_view.local_site.clone();
+  if let Some(ip) = client_ip(&req)
+    && ScreenedIp::is_blocked(&mut context.pool(), local_site.id, ip).await?
+  {
+    return Err(LemmyErrorType::IpBlocked.into());
+  }
 
   // Show nsfw content if param is true, or if content_warning exists
   let show_nsfw = data
@@ -450,6 +464,7 @@ pub async fn authenticate_with_oauth(
         ..data.clone()
       };
       let tx_context = context.clone();
+      let registration_ip = client_ip(&req).map(IpNet::from);
       let user = conn
         .transaction::<LocalUserView, LemmyError, _>(async |conn| {
           // make sure the username is provided
@@ -474,6 +489,7 @@ pub async fn authenticate_with_oauth(
             // Only mark the email as verified if the provider attests it and the admin
             // opted into auto verification. Otherwise send a verification email instead.
             email_verified: Some(oauth_provider.auto_verify_email && email_verified),
+            registration_ip,
             ..LocalUserInsertForm::new(person.id, site_view.local_site.id, None)
           };
 
@@ -531,6 +547,13 @@ pub async fn authenticate_with_oauth(
       user.local_user
     }
   };
+
+  if local_user.admin && local_site.admin_ip_allowlist_enabled {
+    let ip = client_ip(&req).ok_or(LemmyErrorType::IpBlocked)?;
+    if !ScreenedIp::is_admin_allowed(&mut context.pool(), local_site.id, ip).await? {
+      return Err(LemmyErrorType::IpBlocked.into());
+    }
+  }
 
   if !login_response.registration_created && !login_response.verify_email_sent {
     let jwt = Claims::generate(local_user.id, data.stay_logged_in, req, &context).await?;

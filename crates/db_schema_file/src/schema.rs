@@ -2,6 +2,10 @@
 
 pub mod sql_types {
   #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
+  #[diesel(postgres_type(name = "admin_action_kind"))]
+  pub struct AdminActionKind;
+
+  #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
   #[diesel(postgres_type(name = "actor_type_enum"))]
   pub struct ActorTypeEnum;
 
@@ -62,6 +66,10 @@ pub mod sql_types {
   pub struct RegistrationModeEnum;
 
   #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
+  #[diesel(postgres_type(name = "screened_ip_action"))]
+  pub struct ScreenedIpAction;
+
+  #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
   #[diesel(postgres_type(name = "tag_color_enum"))]
   pub struct TagColorEnum;
 
@@ -72,6 +80,41 @@ pub mod sql_types {
   #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
   #[diesel(postgres_type(name = "vote_show_enum"))]
   pub struct VoteShowEnum;
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use super::sql_types::AdminActionKind;
+
+    admin_action_log (id) {
+        id -> Int4,
+        local_site_id -> Int4,
+        actor_person_id -> Nullable<Int4>,
+        actor_name -> Text,
+        target_person_id -> Nullable<Int4>,
+        target_name -> Nullable<Text>,
+        action -> AdminActionKind,
+        reason -> Nullable<Text>,
+        ip_address -> Nullable<Inet>,
+        details -> Jsonb,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use super::sql_types::ScreenedIpAction;
+
+    screened_ip (id) {
+        id -> Int4,
+        local_site_id -> Int4,
+        ip_address -> Cidr,
+        action -> ScreenedIpAction,
+        match_count -> Int4,
+        last_match_at -> Nullable<Timestamptz>,
+        created_at -> Timestamptz,
+        updated_at -> Nullable<Timestamptz>,
+    }
 }
 
 diesel::table! {
@@ -509,6 +552,8 @@ diesel::table! {
         file_upload_disabled -> Bool,
         file_max_upload_size_bytes -> Int8,
         file_allowed_mime_types -> Array<Text>,
+        ip_history_limit -> Int4,
+        admin_ip_allowlist_enabled -> Bool,
     }
 }
 
@@ -634,6 +679,8 @@ diesel::table! {
         low_bandwidth_mode -> LowBandwidthModeEnum,
         local_site_id -> Int4,
         community_invitation_preference -> Text,
+        registration_ip -> Nullable<Inet>,
+        last_ip -> Nullable<Inet>,
     }
 }
 
@@ -646,6 +693,18 @@ diesel::table! {
         uses_count -> Int4,
         expires_at -> Nullable<Timestamptz>,
         published_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    user_ip_history (id) {
+        id -> Int4,
+        user_id -> Int4,
+        ip_address -> Inet,
+        first_seen_at -> Timestamptz,
+        last_seen_at -> Timestamptz,
     }
 }
 
@@ -665,11 +724,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    use diesel::sql_types::*;
+
     login_token (token) {
         token -> Text,
         user_id -> Int4,
         published_at -> Timestamptz,
         ip -> Nullable<Text>,
+        ip_address -> Nullable<Inet>,
         user_agent -> Nullable<Text>,
         feed_only -> Bool,
     }

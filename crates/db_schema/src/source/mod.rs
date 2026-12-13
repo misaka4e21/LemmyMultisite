@@ -4,6 +4,7 @@ use url::Url;
 #[cfg(feature = "full")]
 pub mod activity;
 pub mod actor_language;
+pub mod admin_action_log;
 pub mod combined;
 pub mod comment;
 pub mod comment_report;
@@ -47,9 +48,11 @@ pub mod private_message;
 pub mod private_message_report;
 pub mod protected_media_reference;
 pub mod registration_application;
+pub mod screened_ip;
 pub mod secret;
 pub mod site;
 pub mod tagline;
+pub mod user_ip_history;
 
 /// Default value for columns like [community::Community.inbox_url] which are marked as serde(skip).
 ///

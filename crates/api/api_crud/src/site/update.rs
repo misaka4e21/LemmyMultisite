@@ -19,6 +19,7 @@ use lemmy_db_schema::source::{
   local_site_rate_limit::{LocalSiteRateLimit, LocalSiteRateLimitUpdateForm},
   local_site_url_blocklist::LocalSiteUrlBlocklist,
   local_user::LocalUser,
+  screened_ip::ScreenedIp,
   site::{Site, SiteUpdateForm},
 };
 use lemmy_db_schema_file::{enums::RegistrationMode, newtypes::MultiCommunityId};
@@ -32,7 +33,7 @@ use lemmy_diesel_utils::{
   utils::{diesel_opt_number_update, diesel_string_update},
 };
 use lemmy_utils::{
-  error::LemmyResult,
+  error::{LemmyErrorType, LemmyResult},
   utils::{
     slurs::check_slurs_opt,
     validation::{
@@ -56,6 +57,14 @@ pub async fn edit_site(
   is_admin(&local_user_view)?;
 
   validate_update_payload(&local_site, &data)?;
+
+  if data.admin_ip_allowlist_enabled == Some(true) && !local_site.admin_ip_allowlist_enabled {
+    let allow_admin_count =
+      ScreenedIp::count_allow_admin(&mut context.pool(), local_site.id, None).await?;
+    if allow_admin_count == 0 {
+      return Err(LemmyErrorType::AdminIpAllowlistRequiresRule.into());
+    }
+  }
 
   if let Some(discussion_languages) = data.discussion_languages.clone() {
     SiteLanguage::update(&mut context.pool(), discussion_languages.clone(), &site).await?;
@@ -141,6 +150,8 @@ pub async fn edit_site(
     file_max_upload_size_bytes: data.file_max_upload_size_bytes,
     file_allowed_mime_types: data.file_allowed_mime_types.clone(),
     max_invites_per_user_allowed: data.max_invites_per_user_allowed,
+    ip_history_limit: data.ip_history_limit,
+    admin_ip_allowlist_enabled: data.admin_ip_allowlist_enabled,
   };
 
   let update_local_site =
@@ -219,6 +230,12 @@ pub async fn edit_site(
 }
 
 fn validate_update_payload(local_site: &LocalSite, edit_site: &EditSite) -> LemmyResult<()> {
+  if let Some(limit) = edit_site.ip_history_limit
+    && !(0..=100).contains(&limit)
+  {
+    return Err(LemmyErrorType::InvalidIpHistoryLimit.into());
+  }
+
   file_upload_policy_check(
     edit_site.file_max_upload_size_bytes,
     edit_site.file_allowed_mime_types.as_deref(),
@@ -267,6 +284,28 @@ mod tests {
   use lemmy_db_schema_file::enums::{ListingType, PostSortType, RegistrationMode};
   use lemmy_db_views_site::api::EditSite;
   use lemmy_utils::error::LemmyErrorType;
+
+  #[test]
+  fn test_validate_ip_history_limit() {
+    let local_site = LocalSite::default();
+    for limit in [0, 10, 100] {
+      let payload = EditSite {
+        ip_history_limit: Some(limit),
+        ..Default::default()
+      };
+      assert!(validate_update_payload(&local_site, &payload).is_ok());
+    }
+    for limit in [-1, 101] {
+      let payload = EditSite {
+        ip_history_limit: Some(limit),
+        ..Default::default()
+      };
+      assert!(
+        validate_update_payload(&local_site, &payload)
+          .is_err_and(|error| error.error_type == LemmyErrorType::InvalidIpHistoryLimit)
+      );
+    }
+  }
 
   #[test]
   fn test_validate_invalid_update_payload() {

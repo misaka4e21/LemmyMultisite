@@ -1,6 +1,7 @@
 use crate::{ResolveObjectView, SiteView};
 #[cfg(feature = "full")]
 use activitypub_federation::protocol::helpers::deserialize_skip_error;
+use ipnet::IpNet;
 use lemmy_db_schema::{
   SearchType,
   source::{
@@ -22,7 +23,7 @@ use lemmy_db_schema_file::{
   InstanceId, PersonId,
   enums::{
     CommentSortType, CommunityInvitationPreference, ImageMode, ListingType, LowBandwidthMode,
-    PostListingMode, PostSortType, RegistrationMode, VoteSettings, VoteShow,
+    PostListingMode, PostSortType, RegistrationMode, ScreenedIpAction, VoteSettings, VoteShow,
   },
   newtypes::{CommunityId, LanguageId, MultiCommunityId, OAuthProviderId, TaglineId},
 };
@@ -36,6 +37,7 @@ use lemmy_db_views_post::PostView;
 use lemmy_diesel_utils::{pagination::PaginationCursor, sensitive::SensitiveString};
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
+use time::OffsetDateTime;
 use url::Url;
 #[cfg(feature = "plugins")]
 use {extism::FromBytes, extism_convert::Json};
@@ -175,6 +177,10 @@ pub struct CreateSite {
   pub file_max_upload_size_bytes: Option<i64>,
   pub file_allowed_mime_types: Option<Vec<String>>,
   pub max_invites_per_user_allowed: Option<i32>,
+  /// Number of IP history rows retained per local account. Zero disables new rows.
+  pub ip_history_limit: Option<i32>,
+  /// Whether site administrators must log in from an allow_admin rule.
+  pub admin_ip_allowlist_enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -322,6 +328,10 @@ pub struct EditSite {
   pub file_max_upload_size_bytes: Option<i64>,
   pub file_allowed_mime_types: Option<Vec<String>>,
   pub max_invites_per_user_allowed: Option<i32>,
+  /// Number of IP history rows retained per local account. Zero disables new rows.
+  pub ip_history_limit: Option<i32>,
+  /// Whether site administrators must log in from an allow_admin rule.
+  pub admin_ip_allowlist_enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -605,6 +615,46 @@ pub struct SaveUserSettings {
 pub struct AdminChangeUsername {
   pub person_id: PersonId,
   pub username: String,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+pub struct ListScreenedIps {
+  pub filter: Option<String>,
+  pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+pub struct CreateScreenedIp {
+  pub ip_address: String,
+  pub action: ScreenedIpAction,
+}
+
+#[skip_serializing_none]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+pub struct EditScreenedIp {
+  pub ip_address: Option<String>,
+  pub action: Option<ScreenedIpAction>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+pub struct ScreenedIpView {
+  pub id: i32,
+  pub ip_address: IpNet,
+  pub action: ScreenedIpAction,
+  pub match_count: i32,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
+  pub last_match_at: Option<OffsetDateTime>,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
+  pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]

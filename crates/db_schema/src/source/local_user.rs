@@ -94,9 +94,11 @@ pub struct LocalUser {
   pub community_invitation_preference: String,
   /// Address recorded when the account was created.
   #[serde(skip)]
+  #[cfg_attr(feature = "ts-rs", ts(skip))]
   pub registration_ip: Option<IpNet>,
   /// Most recent successful login address.
   #[serde(skip)]
+  #[cfg_attr(feature = "ts-rs", ts(skip))]
   pub last_ip: Option<IpNet>,
 }
 

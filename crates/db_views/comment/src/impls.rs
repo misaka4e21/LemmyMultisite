@@ -21,6 +21,7 @@ use lemmy_db_schema::{
     limit_fetch,
     queries::filters::{
       filter_blocked, filter_home_hidden_followers_accepted, filter_is_subscribed,
+      filter_not_banned_community, filter_not_banned_community_for_instance,
       filter_not_home_hidden, filter_private_or_followed, filter_unlisted_or_followed,
     },
   },
@@ -113,6 +114,7 @@ impl CommentView {
           .filter(comment_site::comment_id.eq(comment::id))
           .filter(site::instance_id.eq(local_instance_id)),
       ))
+      .filter(filter_not_banned_community_for_instance(local_instance_id))
       .filter(comment::id.eq(comment_id))
       .select(Self::as_select())
       .into_boxed();
@@ -203,6 +205,7 @@ impl CommentQuery<'_> {
           .filter(comment_site::comment_id.eq(comment::id))
           .filter(comment_site::local_site_id.eq(local_site.id)),
       ))
+      .filter(filter_not_banned_community(local_site.id))
       .select(CommentView::as_select())
       .into_boxed();
 

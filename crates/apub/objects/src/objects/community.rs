@@ -20,8 +20,8 @@ use chrono::{DateTime, Utc};
 use lemmy_api_utils::{
   context::LemmyContext,
   utils::{
-    check_nsfw_allowed, generate_featured_url, generate_moderators_url, generate_outbox_url,
-    process_markdown_opt, proxy_image_link_opt_apub, slur_regex,
+    check_community_not_banned, check_nsfw_allowed, generate_featured_url, generate_moderators_url,
+    generate_outbox_url, process_markdown_opt, proxy_image_link_opt_apub, slur_regex,
   },
 };
 use lemmy_db_schema::{
@@ -171,6 +171,11 @@ impl Object for ApubCommunity {
   /// Converts a `Group` to `Community`, inserts it into the database and updates moderators.
   async fn from_json(group: Group, context: &Data<Self::DataType>) -> LemmyResult<ApubCommunity> {
     let local_site = context.site_view()?.local_site.clone();
+    if let Some(existing) =
+      Community::read_from_apub_id(&mut context.pool(), &group.id.clone().into()).await?
+    {
+      check_community_not_banned(&mut context.pool(), local_site.id, existing.id).await?;
+    }
     let instance_id = fetch_instance_actor_for_object(&group.id, context).await?;
 
     let slur_regex = slur_regex(context).await?;
@@ -318,7 +323,8 @@ impl GetActorType for ApubCommunity {
 #[cfg(test)]
 pub(crate) mod tests {
   use super::*;
-  use crate::utils::test::{parse_lemmy_community, parse_lemmy_instance};
+  use crate::utils::test::{file_to_json_object, parse_lemmy_community, parse_lemmy_instance};
+  use lemmy_db_schema::source::community_ban::{CommunityBan, CommunityBanForm};
   use lemmy_db_schema::{source::instance::Instance, test_data::TestData};
   use pretty_assertions::assert_eq;
   use serial_test::serial;
@@ -348,6 +354,35 @@ pub(crate) mod tests {
     let group = community.into_json(&context).await?;
     assert_eq!(group.discoverable, Some(true));
     assert_eq!(group.indexable, Some(true));
+
+    test_data.delete(&mut context.pool()).await?;
+    Instance::delete_all(&mut context.pool()).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn banned_community_rejects_update() -> LemmyResult<()> {
+    let base_context = LemmyContext::init_test_context().await;
+    let test_data = TestData::create(&mut base_context.pool()).await?;
+    let context = LemmyContext::with_test_tenant(&base_context, test_data.local_site.id).await?;
+    let community = parse_lemmy_community(&context).await?;
+    CommunityBan::ban(
+      &mut context.pool(),
+      &CommunityBanForm::new(test_data.local_site.id, community.id),
+    )
+    .await?;
+
+    let json: Group = file_to_json_object("../apub/assets/lemmy/objects/group.json")?;
+    assert!(
+      <ApubCommunity as Object>::from_json(json, &context)
+        .await
+        .is_err()
+    );
+    assert!(
+      CommunityBan::is_banned_for_site(&mut context.pool(), test_data.local_site.id, community.id,)
+        .await?
+    );
 
     test_data.delete(&mut context.pool()).await?;
     Instance::delete_all(&mut context.pool()).await?;

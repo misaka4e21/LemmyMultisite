@@ -1,12 +1,39 @@
 use diesel::{
-  BoolExpressionMethods, ExpressionMethods,
+  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, QueryDsl,
   helper_types::{Eq, NotEq, Or},
 };
 use lemmy_db_schema_file::{
+  InstanceId,
   aliases::my_instance_persons_actions,
   enums::CommunityFollowerState,
-  schema::{community, community_actions, instance_actions, local_user, person_actions},
+  newtypes::LocalSiteId,
+  schema::{
+    community, community_actions, community_ban, instance_actions, local_site, local_user,
+    person_actions, site,
+  },
 };
+
+/// Exclude communities banned on the given site.
+#[diesel::dsl::auto_type]
+pub fn filter_not_banned_community(local_site_id: LocalSiteId) -> _ {
+  diesel::dsl::not(diesel::dsl::exists(
+    community_ban::table
+      .filter(community_ban::local_site_id.eq(local_site_id))
+      .filter(community_ban::community_id.eq(community::id)),
+  ))
+}
+
+/// Exclude communities banned on the site that owns the given instance.
+#[diesel::dsl::auto_type]
+pub fn filter_not_banned_community_for_instance(local_instance_id: InstanceId) -> _ {
+  diesel::dsl::not(diesel::dsl::exists(
+    community_ban::table
+      .inner_join(local_site::table.on(local_site::id.eq(community_ban::local_site_id)))
+      .inner_join(site::table.on(site::id.eq(local_site::site_id)))
+      .filter(site::instance_id.eq(local_instance_id))
+      .filter(community_ban::community_id.eq(community::id)),
+  ))
+}
 
 /// Hide all content from blocked communities and persons. Content from blocked instances is also
 /// hidden, unless the user followed the community explicitly.

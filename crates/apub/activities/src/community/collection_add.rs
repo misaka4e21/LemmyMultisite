@@ -13,7 +13,10 @@ use activitypub_federation::{
 use lemmy_api_utils::{
   context::LemmyContext,
   notify::notify_mod_action,
-  utils::{check_community_deleted_removed, generate_featured_url, generate_moderators_url},
+  utils::{
+    check_community_deleted_removed, check_community_not_banned, generate_featured_url,
+    generate_moderators_url,
+  },
 };
 use lemmy_apub_objects::{
   objects::{community::ApubCommunity, person::ApubPerson, post::ApubPost},
@@ -115,6 +118,12 @@ impl Activity for CollectionAdd {
   async fn receive(self, context: &Data<Self::DataType>) -> LemmyResult<()> {
     let (community, collection_type) =
       Community::get_by_collection_url(&mut context.pool(), &self.target.clone().into()).await?;
+    check_community_not_banned(
+      &mut context.pool(),
+      context.site_view()?.local_site.id,
+      community.id,
+    )
+    .await?;
     let actor = self.actor.dereference(context).await?;
 
     match collection_type {

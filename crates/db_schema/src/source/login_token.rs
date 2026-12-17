@@ -27,6 +27,7 @@ pub struct LoginToken {
   /// Could be stored in truncated format, or store derived information for better privacy.
   pub ip: Option<String>,
   /// Typed form of the login IP address for range matching.
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub ip_address: Option<IpNet>,
   pub user_agent: Option<String>,
   /// If true, this token is only for RSS feed endpoints (max one per user)

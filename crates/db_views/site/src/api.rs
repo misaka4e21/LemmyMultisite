@@ -648,6 +648,7 @@ pub struct EditScreenedIp {
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
 pub struct ScreenedIpView {
   pub id: i32,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub ip_address: IpNet,
   pub action: ScreenedIpAction,
   pub match_count: i32,

@@ -208,6 +208,7 @@ pub enum ModlogKindFilter {
   ModLockComment,
   ModWarnComment,
   ModWarnPost,
+  AdminBanCommunity,
 }
 
 // A necessary extension due to tsoa / OpenAPI spec issues with union enums.
@@ -238,6 +239,7 @@ impl From<ModlogKindFilter> for ModlogKind {
       ModlogKindFilter::ModLockComment => Self::ModLockComment,
       ModlogKindFilter::ModWarnComment => Self::ModWarnComment,
       ModlogKindFilter::ModWarnPost => Self::ModWarnPost,
+      ModlogKindFilter::AdminBanCommunity => Self::AdminBanCommunity,
     }
   }
 }

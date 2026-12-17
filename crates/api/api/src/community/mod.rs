@@ -2,7 +2,7 @@ use activitypub_federation::config::Data;
 use lemmy_api_utils::{
   context::LemmyContext,
   send_activity::{ActivityChannel, SendActivityData},
-  utils::check_community_deleted_removed,
+  utils::{check_community_deleted_removed, check_community_not_banned},
 };
 use lemmy_db_schema::{
   source::community::{Community, CommunityActions, CommunityFollowerForm},
@@ -32,6 +32,12 @@ pub(super) async fn do_follow_community(
   context: &Data<LemmyContext>,
 ) -> LemmyResult<()> {
   let person_id = local_user_view.person.id;
+  check_community_not_banned(
+    &mut context.pool(),
+    local_user_view.local_user.local_site_id,
+    community.id,
+  )
+  .await?;
   if follow {
     // Only run these checks for local community, in case of remote community the local
     // state may be outdated. Can't use check_community_user_action() here as it only allows

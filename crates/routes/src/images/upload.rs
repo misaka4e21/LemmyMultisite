@@ -7,7 +7,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   request::{PictrsResponse, delete_image_alias, register_uploaded_media},
   tenant::TenantContext,
-  utils::{is_admin, is_mod_or_admin},
+  utils::{check_community_shared_action, is_admin},
 };
 use lemmy_db_schema::source::{
   community::{Community, CommunityUpdateForm},
@@ -137,7 +137,7 @@ pub async fn upload_community_icon(
   let local_site = tenant.local_site().clone();
 
   let community: Community = Community::read(&mut context.pool(), query.id).await?;
-  is_mod_or_admin(&mut context.pool(), &local_user_view, community.id).await?;
+  check_community_shared_action(&local_user_view, &community, false, &mut context.pool()).await?;
 
   let image = do_upload_image(req, body, Avatar, &local_user_view, &local_site, &context).await?;
   delete_old_image(
@@ -169,7 +169,7 @@ pub async fn upload_community_banner(
   let local_site = tenant.local_site().clone();
 
   let community: Community = Community::read(&mut context.pool(), query.id).await?;
-  is_mod_or_admin(&mut context.pool(), &local_user_view, community.id).await?;
+  check_community_shared_action(&local_user_view, &community, false, &mut context.pool()).await?;
 
   let image = do_upload_image(req, body, Banner, &local_user_view, &local_site, &context).await?;
   delete_old_image(

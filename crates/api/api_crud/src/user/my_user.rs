@@ -39,7 +39,7 @@ pub async fn get_my_user(
     discussion_languages,
     my_feed_token,
   ) = lemmy_diesel_utils::try_join_with_pool!(pool => (
-    |pool| CommunityFollowerView::for_person(pool, person_id),
+    |pool| CommunityFollowerView::for_person_on_site(pool, person_id, local_user.local_site_id),
     |pool| CommunityActions::read_blocks_for_person(pool, person_id),
     |pool| InstanceActions::read_communities_block_for_person(pool, person_id),
     |pool| InstanceActions::read_persons_block_for_person(pool, person_id),

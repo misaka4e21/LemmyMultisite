@@ -7,12 +7,12 @@ use diesel::{
 };
 use diesel_async::RunQueryDsl;
 use lemmy_db_schema::utils::queries::filters::{
-  filter_is_subscribed, filter_is_subscribed_or_pending,
+  filter_is_subscribed, filter_is_subscribed_or_pending, filter_not_banned_community,
 };
 use lemmy_db_schema_file::{
   InstanceId, PersonId,
   enums::CommunityFollowerState,
-  newtypes::CommunityId,
+  newtypes::{CommunityId, LocalSiteId},
   schema::{community, community_actions, person},
 };
 use lemmy_diesel_utils::{
@@ -75,14 +75,35 @@ impl CommunityFollowerView {
   }
 
   pub async fn for_person(pool: &mut DbPool<'_>, person_id: PersonId) -> LemmyResult<Vec<Self>> {
+    Self::for_person_scoped(pool, person_id, None).await
+  }
+
+  pub async fn for_person_on_site(
+    pool: &mut DbPool<'_>,
+    person_id: PersonId,
+    local_site_id: LocalSiteId,
+  ) -> LemmyResult<Vec<Self>> {
+    Self::for_person_scoped(pool, person_id, Some(local_site_id)).await
+  }
+
+  async fn for_person_scoped(
+    pool: &mut DbPool<'_>,
+    person_id: PersonId,
+    local_site_id: Option<LocalSiteId>,
+  ) -> LemmyResult<Vec<Self>> {
     let conn = &mut get_conn(pool).await?;
-    Self::joins()
+    let mut query = Self::joins()
       .filter(community_actions::person_id.eq(person_id))
       .filter(community::deleted.eq(false))
       .filter(community::removed.eq(false))
       .filter(community::local_removed.eq(false))
       .filter(filter_is_subscribed_or_pending())
       .select(Self::as_select())
+      .into_boxed();
+    if let Some(local_site_id) = local_site_id {
+      query = query.filter(filter_not_banned_community(local_site_id));
+    }
+    query
       .order_by(lower(community::name))
       .load::<CommunityFollowerView>(conn)
       .await

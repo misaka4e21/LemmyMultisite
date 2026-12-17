@@ -11,7 +11,10 @@ use activitypub_federation::{
   traits::{Activity, Actor, Object},
 };
 use either::Either::*;
-use lemmy_api_utils::{context::LemmyContext, utils::check_community_deleted_removed};
+use lemmy_api_utils::{
+  context::LemmyContext,
+  utils::{check_community_deleted_removed, check_community_not_banned},
+};
 use lemmy_apub_objects::objects::{CommunityOrMulti, person::ApubPerson};
 use lemmy_db_schema::{
   source::{
@@ -91,6 +94,12 @@ impl Activity for Follow {
       && !remote_community.local
     {
       check_community_deleted_removed(remote_community)?;
+      check_community_not_banned(
+        &mut context.pool(),
+        context.site_view()?.local_site.id,
+        remote_community.id,
+      )
+      .await?;
       if !remote_community.can_federate() {
         return Err(LemmyErrorType::NotFound.into());
       }
@@ -133,6 +142,12 @@ impl Activity for Follow {
       }
       Right(Left(c)) => {
         check_community_deleted_removed(&c)?;
+        check_community_not_banned(
+          &mut context.pool(),
+          context.site_view()?.local_site.id,
+          c.id,
+        )
+        .await?;
         CommunityPersonBanView::check(&mut context.pool(), person.id, c.id).await?;
         if !c.can_federate() {
           return Err(LemmyErrorType::NotFound.into());
@@ -188,9 +203,11 @@ mod tests {
   use either::Either;
   use lemmy_api_utils::send_activity::SendActivityData;
   use lemmy_db_schema::{
+    impls::presence::ensure_community_site,
     source::{
       activity::SentActivity,
-      community::{Community, CommunityInsertForm, CommunityUpdateForm},
+      community::{Community, CommunityActions, CommunityInsertForm, CommunityUpdateForm},
+      community_ban::{CommunityBan, CommunityBanForm},
       person::{Person, PersonInsertForm},
     },
     test_data::TestData,
@@ -319,6 +336,61 @@ mod tests {
     remote.delete(&mut db).await?;
     data.delete(&mut db).await?;
     Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn banned_remote_community_rejects_follow() -> LemmyResult<()> {
+    let pool = build_db_pool_for_tests();
+    let mut db = (&pool).into();
+    let data = TestData::create(&mut db).await?;
+    let remote = TestData::create(&mut db).await?;
+    let base = LemmyContext::init_test_context().await;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let community = Community::create(
+      &mut db,
+      &CommunityInsertForm {
+        local: Some(false),
+        origin_local_site_id: None,
+        ..CommunityInsertForm::new(
+          remote.instance.id,
+          "banned_remote_follow".into(),
+          "key".into(),
+        )
+      },
+    )
+    .await?;
+    ensure_community_site(&mut db, data.local_site.id, community.id).await?;
+    CommunityBan::ban(
+      &mut db,
+      &CommunityBanForm::new(data.local_site.id, community.id),
+    )
+    .await?;
+    let person = Person::create(
+      &mut db,
+      &PersonInsertForm {
+        local: Some(false),
+        origin_local_site_id: None,
+        ..PersonInsertForm::test_form(remote.instance.id, "banned_remote_follower")
+      },
+    )
+    .await?;
+
+    let follow = Follow::new(
+      &person.clone().into(),
+      &Either::Left(community.clone().into()),
+      &context,
+    )?;
+    assert!(follow.receive(&context).await.is_err());
+    assert!(
+      CommunityActions::read(&mut db, community.id, person.id)
+        .await
+        .is_err()
+    );
+    assert!(!CommunityBan::is_banned_for_site(&mut db, remote.local_site.id, community.id).await?);
+
+    remote.delete(&mut db).await?;
+    data.delete(&mut db).await
   }
 }
 

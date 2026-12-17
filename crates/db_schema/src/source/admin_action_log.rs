@@ -28,8 +28,11 @@ pub struct AdminActionLog {
   pub target_name: Option<String>,
   pub action: AdminActionKind,
   pub reason: Option<String>,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub ip_address: Option<IpNet>,
+  #[cfg_attr(feature = "ts-rs", ts(type = "unknown"))]
   pub details: serde_json::Value,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub created_at: OffsetDateTime,
 }
 

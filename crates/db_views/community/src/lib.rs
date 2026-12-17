@@ -46,6 +46,15 @@ pub struct CommunityView {
   pub tags: CommunityTagsView,
 }
 
+/// An administrator view of a community and its site-local ban state.
+#[derive(Debug, PartialEq, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+pub struct AdminCommunityView {
+  pub community: Community,
+  pub banned: bool,
+}
+
 #[skip_serializing_none]
 #[derive(Debug, PartialEq, Serialize, Deserialize, Clone)]
 #[cfg_attr(feature = "full", derive(Queryable, Selectable))]

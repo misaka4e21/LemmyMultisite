@@ -24,8 +24,9 @@ use lemmy_db_schema::{
   utils::{
     limit_fetch,
     queries::filters::{
-      filter_blocked, filter_home_hidden_followers_accepted, filter_not_home_hidden,
-      filter_private_or_followed, filter_unlisted_or_followed,
+      filter_blocked, filter_home_hidden_followers_accepted, filter_not_banned_community,
+      filter_not_banned_community_for_instance, filter_not_home_hidden, filter_private_or_followed,
+      filter_unlisted_or_followed,
     },
   },
 };
@@ -234,6 +235,7 @@ impl PostView {
           .filter(post_site::post_id.eq(post::id))
           .filter(site::instance_id.eq(local_instance_id)),
       ))
+      .filter(filter_not_banned_community_for_instance(local_instance_id))
       .filter(post::id.eq(post_id))
       .select(Self::as_select())
       .into_boxed();
@@ -338,6 +340,9 @@ impl PostView {
       .filter(post_actions::person_id.eq(my_person.id))
       .filter(post_actions::read_at.is_not_null())
       .filter(filter_blocked())
+      .filter(filter_not_banned_community_for_instance(
+        my_person.instance_id,
+      ))
       .filter(filter_private_or_followed())
       .filter(filter_home_hidden_followers_accepted())
       .limit(limit)
@@ -395,6 +400,9 @@ impl PostView {
       .filter(post_actions::person_id.eq(my_person.id))
       .filter(post_actions::hidden_at.is_not_null())
       .filter(filter_blocked())
+      .filter(filter_not_banned_community_for_instance(
+        my_person.instance_id,
+      ))
       .filter(filter_private_or_followed())
       .filter(filter_home_hidden_followers_accepted())
       .limit(limit)
@@ -545,6 +553,7 @@ impl PostQuery<'_> {
             .and(post_site::local_site_id.eq(local_site.id)),
         ),
       )
+      .filter(filter_not_banned_community(local_site.id))
       .select(PostView::as_select())
       .limit(limit)
       .into_boxed();

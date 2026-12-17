@@ -16,8 +16,11 @@ use time::OffsetDateTime;
 pub struct UserIpHistory {
   pub id: i32,
   pub user_id: LocalUserId,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub ip_address: IpNet,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub first_seen_at: OffsetDateTime,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub last_seen_at: OffsetDateTime,
 }
 

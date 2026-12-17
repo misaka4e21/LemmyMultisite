@@ -40,8 +40,20 @@ A site administrator SHALL be authorized to perform community management actions
 - **THEN** the moderator change succeeds subject to existing hierarchy and consent rules
 
 #### Scenario: Administrator cannot use site authority on a non-local community
-- **WHEN** a site A administrator who is not an authorized moderator attempts to edit, remove, delete, transfer, or purge a community owned by site B or a remote instance
+- **WHEN** a site A administrator who is not an authorized moderator attempts to edit, canonically delete, transfer, or purge a community owned by site B or a remote instance
 - **THEN** the request is rejected before any shared state, moderation log, media, or federation side effect
+
+### Requirement: Local removal remains separate from a site ban
+A site administrator SHALL be able to mark a visible non-local community removed for the current site. This SHALL change only the current site's removal state, MUST NOT alter canonical community fields or another site's state, and SHALL NOT create a site ban. A banned community SHALL remain inaccessible regardless of its removal state.
+
+#### Scenario: Locally remove a non-local community
+- **WHEN** a site A administrator marks a visible remote or site B community removed
+- **THEN** only site A's removal state changes
+- **AND** the canonical community and other sites remain unchanged
+
+#### Scenario: Removal does not override a ban
+- **WHEN** a community is banned on site A and an administrator removes or restores it there
+- **THEN** the community and its content remain inaccessible to non-administrators until the ban is lifted
 
 ### Requirement: Site administrators can ban non-local communities within the current site
 A site administrator SHALL be able to ban or unban a community visible to the current site whose origin is not the current site. A ban SHALL require a non-empty reason, remain in effect until removed, and apply only to the current site. It MUST NOT modify the canonical community, another site's presence or moderation state, shared media, or federation queues, and MUST NOT emit an origin removal activity. Banning a community owned by the current site SHALL be rejected.

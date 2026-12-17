@@ -264,6 +264,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    community_ban (local_site_id, community_id) {
+        local_site_id -> Int4,
+        community_id -> Int4,
+        published_at -> Timestamptz,
+        updated_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
     community_community_follow (community_id, target_id) {
         target_id -> Int4,
         community_id -> Int4,
@@ -1325,6 +1334,8 @@ diesel::joinable!(comment_report -> comment (comment_id));
 diesel::joinable!(community -> instance (instance_id));
 diesel::joinable!(community -> local_site (origin_local_site_id));
 diesel::joinable!(community_actions -> community (community_id));
+diesel::joinable!(community_ban -> community (community_id));
+diesel::joinable!(community_ban -> local_site (local_site_id));
 diesel::joinable!(community_invitation -> community (community_id));
 diesel::joinable!(community_language -> community (community_id));
 diesel::joinable!(community_language -> language (language_id));
@@ -1424,6 +1435,7 @@ diesel::allow_tables_to_appear_in_same_query!(
   comment_site,
   community,
   community_actions,
+  community_ban,
   community_invitation,
   community_language,
   community_report,

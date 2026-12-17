@@ -4,7 +4,7 @@ use lemmy_api_utils::{
   build_response::build_community_response,
   context::LemmyContext,
   send_activity::{ActivityChannel, SendActivityData},
-  utils::{check_community_mod_action, is_top_mod},
+  utils::{check_community_shared_action, is_top_mod},
 };
 use lemmy_db_schema::source::community::{Community, CommunityUpdateForm};
 use lemmy_db_views_community::api::{CommunityResponse, DeleteCommunity};
@@ -23,10 +23,14 @@ pub async fn delete_community(
     CommunityModeratorView::for_community(&mut context.pool(), data.community_id).await?;
 
   let community = Community::read(&mut context.pool(), data.community_id).await?;
-  check_community_mod_action(&local_user_view, &community, true, &mut context.pool()).await?;
+  check_community_shared_action(&local_user_view, &community, true, &mut context.pool()).await?;
 
-  // Make sure deleter is the top mod
-  is_top_mod(&local_user_view, &community_mods)?;
+  // Make sure the deleter is the top mod or a site administrator on an owned community.
+  let is_local_admin = local_user_view.local_user.admin
+    && community.origin_local_site_id == Some(local_user_view.local_user.local_site_id);
+  if !is_local_admin {
+    is_top_mod(&local_user_view, &community_mods)?;
+  }
 
   // Do the delete
   let community_id = data.community_id;

@@ -15,11 +15,15 @@ use time::OffsetDateTime;
 pub struct ScreenedIp {
   pub id: i32,
   pub local_site_id: LocalSiteId,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub ip_address: IpNet,
   pub action: ScreenedIpAction,
   pub match_count: i32,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub last_match_at: Option<OffsetDateTime>,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub created_at: OffsetDateTime,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub updated_at: Option<OffsetDateTime>,
 }
 

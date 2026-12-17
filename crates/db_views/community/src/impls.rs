@@ -1,10 +1,10 @@
-use crate::{CommunityView, MultiCommunityView};
+use crate::{AdminCommunityView, CommunityView, MultiCommunityView, api::AdminCommunityScope};
 use diesel::{
   BoolExpressionMethods, ExpressionMethods, PgTextExpressionMethods, QueryDsl, SelectableHelper,
   dsl::{exists, not},
 };
 use diesel_async::RunQueryDsl;
-use i_love_jesus::asc_if;
+use i_love_jesus::{SortDirection, asc_if};
 use lemmy_db_schema::{
   CommunitySortType, MultiCommunityListingType, MultiCommunitySortType,
   impls::local_user::LocalUserOptionHelper,
@@ -15,7 +15,10 @@ use lemmy_db_schema::{
     multi_community::{MultiCommunity, MultiCommunityEntry, multi_community_keys as mkey},
     site::Site,
   },
-  utils::{limit_fetch, queries::filters::filter_is_subscribed},
+  utils::{
+    limit_fetch,
+    queries::filters::{filter_is_subscribed, filter_not_banned_community},
+  },
 };
 use lemmy_db_schema_file::{
   PersonId,
@@ -26,7 +29,7 @@ use lemmy_db_schema_file::{
   },
   newtypes::{CommunityId, LocalSiteId, MultiCommunityId},
   schema::{
-    community, community_actions, community_site, instance_actions, multi_community,
+    community, community_actions, community_ban, community_site, instance_actions, multi_community,
     multi_community_entry, multi_community_follow, multi_community_site, person,
   },
 };
@@ -68,6 +71,7 @@ impl CommunityView {
           .filter(community_site::community_id.eq(community::id))
           .filter(community_site::local_site_id.eq(local_site_id)),
       ))
+      .filter(filter_not_banned_community(local_site_id))
       .filter(community::id.eq(community_id))
       .select(Self::as_select())
       .into_boxed();
@@ -147,6 +151,7 @@ impl CommunityQuery<'_> {
           .filter(community_site::community_id.eq(community::id))
           .filter(community_site::local_site_id.eq(local_site.id)),
       ))
+      .filter(filter_not_banned_community(local_site.id))
       .select(CommunityView::as_select())
       .limit(limit)
       .into_boxed();
@@ -278,6 +283,76 @@ impl CommunityQuery<'_> {
       }
     }
     paginate_response(res, limit, self.page_cursor)
+  }
+}
+
+impl PaginationCursorConversion for AdminCommunityView {
+  type PaginatedType = Community;
+
+  fn to_cursor(&self) -> CursorData {
+    CursorData::new_id(self.community.id.0)
+  }
+
+  async fn from_cursor(
+    data: CursorData,
+    pool: &mut DbPool<'_>,
+  ) -> LemmyResult<Self::PaginatedType> {
+    Community::read(pool, CommunityId(data.id()?)).await
+  }
+}
+
+#[derive(Default)]
+pub struct AdminCommunityQuery {
+  pub local_site_id: LocalSiteId,
+  pub scope: AdminCommunityScope,
+  pub search_term: Option<String>,
+  pub page_cursor: Option<PaginationCursor>,
+  pub limit: Option<i64>,
+}
+
+impl AdminCommunityQuery {
+  pub async fn list(self, pool: &mut DbPool<'_>) -> LemmyResult<PagedResponse<AdminCommunityView>> {
+    let limit = limit_fetch(self.limit, None)?;
+    let banned = self.scope == AdminCommunityScope::Banned;
+
+    let mut query = community::table
+      .select(Community::as_select())
+      .limit(limit)
+      .into_boxed();
+
+    if banned {
+      query = query.filter(exists(
+        community_ban::table
+          .filter(community_ban::local_site_id.eq(self.local_site_id))
+          .filter(community_ban::community_id.eq(community::id)),
+      ));
+    } else {
+      query = query.filter(community::origin_local_site_id.eq(Some(self.local_site_id)));
+    }
+
+    if let Some(search_term) = self.search_term.filter(|term| !term.trim().is_empty()) {
+      let searcher = fuzzy_search(search_term.trim());
+      query = query.filter(
+        community::name
+          .ilike(searcher.clone())
+          .or(community::title.ilike(searcher)),
+      );
+    }
+
+    let mut pq =
+      AdminCommunityView::paginate(query, &self.page_cursor, SortDirection::Asc, pool).await?;
+    pq = pq.then_order_by(key::id);
+
+    let conn = &mut get_conn(pool).await?;
+    let communities = pq
+      .load::<Community>(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::NotFound)?;
+    let items = communities
+      .into_iter()
+      .map(|community| AdminCommunityView { community, banned })
+      .collect();
+    paginate_response(items, limit, self.page_cursor)
   }
 }
 

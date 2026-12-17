@@ -5,13 +5,8 @@ use crate::{
   },
   utils::{
     functions::{
-      append_attachments_to_content_opt,
-      check_apub_id_valid_with_strictness,
-      context_url,
-      generate_to,
-      read_from_string_or_source_opt,
-      verify_person_in_community,
-      verify_visibility,
+      append_attachments_to_content_opt, check_apub_id_valid_with_strictness, context_url,
+      generate_to, read_from_string_or_source_opt, verify_person_in_community, verify_visibility,
     },
     markdown_links::{markdown_rewrite_remote_links_opt, to_local_url},
     mentions::collect_non_local_mentions,
@@ -34,7 +29,8 @@ use lemmy_api_utils::{
   plugins::{plugin_hook_after, plugin_hook_before},
   request::generate_post_link_metadata,
   utils::{
-    check_nsfw_allowed, get_url_blocklist, process_markdown_opt, slur_regex, update_post_tags,
+    check_community_not_banned, check_nsfw_allowed, get_url_blocklist, process_markdown_opt,
+    slur_regex, update_post_tags,
   },
 };
 use lemmy_db_schema::{
@@ -210,6 +206,7 @@ impl Object for ApubPost {
     let local_site = context.site_view()?.local_site.clone();
     let creator = page.creator()?.dereference(context).await?;
     let community = page.community(context).await?;
+    check_community_not_banned(&mut context.pool(), local_site.id, community.id).await?;
 
     let slur_regex = slur_regex(context).await?;
 
@@ -392,6 +389,7 @@ mod tests {
     objects::ApubPerson,
     utils::test::{file_to_json_object, parse_lemmy_community, parse_lemmy_person},
   };
+  use lemmy_db_schema::source::community_ban::{CommunityBan, CommunityBanForm};
   use lemmy_db_schema::{source::instance::Instance, test_data::TestData};
   use pretty_assertions::assert_eq;
   use serial_test::serial;
@@ -469,6 +467,34 @@ mod tests {
     let post = ApubPost::from_json(json, &context).await?;
 
     assert_eq!(post.name, "Variable never resetting at refresh");
+
+    test_data.delete(&mut context.pool()).await?;
+    Instance::delete_all(&mut context.pool()).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn banned_community_blocks_post_receive() -> LemmyResult<()> {
+    let base_context = LemmyContext::init_test_context().await;
+    let test_data = TestData::create(&mut base_context.pool()).await?;
+    let context = LemmyContext::with_test_tenant(&base_context, test_data.local_site.id).await?;
+    parse_lemmy_person(&context).await?;
+    let community = parse_lemmy_community(&context).await?;
+    CommunityBan::ban(
+      &mut context.pool(),
+      &CommunityBanForm::new(test_data.local_site.id, community.id),
+    )
+    .await?;
+
+    let json = file_to_json_object("../apub/assets/lemmy/objects/page.json")?;
+    let url = Url::parse("https://enterprise.lemmy.ml/post/55143")?;
+    assert!(ApubPost::from_json(json, &context).await.is_err());
+    assert!(
+      Post::read_from_apub_id(&mut context.pool(), url.into())
+        .await?
+        .is_none()
+    );
 
     test_data.delete(&mut context.pool()).await?;
     Instance::delete_all(&mut context.pool()).await?;

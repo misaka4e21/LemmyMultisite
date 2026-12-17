@@ -78,11 +78,13 @@ use lemmy_api::{
   },
   site::{
     admin_allow_instance::admin_allow_instance,
+    admin_ban_community::admin_ban_community,
     admin_block_instance::admin_block_instance,
     admin_change_username::admin_change_username,
     admin_disable_user_totp::admin_disable_user_totp,
     admin_get_user::admin_get_user,
     admin_get_user_security::admin_get_user_security,
+    admin_list_communities::admin_list_communities,
     admin_list_security_logs::admin_list_security_logs,
     admin_list_users::admin_list_users,
     admin_logout_user::admin_logout_user,
@@ -440,6 +442,8 @@ pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
               .route("/list", get().to(list_taglines)),
           )
           .route("/ban", post().to(ban_from_site))
+          .route("/communities", get().to(admin_list_communities))
+          .route("/communities/ban", post().to(admin_ban_community))
           .route("/users", get().to(admin_list_users))
           .route("/users/{person_id}", get().to(admin_get_user))
           .route(

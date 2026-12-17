@@ -5,7 +5,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   notify::notify_mod_action,
   send_activity::{ActivityChannel, SendActivityData},
-  utils::{check_community_mod_action, is_admin},
+  utils::check_site_local_community_admin_action,
 };
 use lemmy_db_schema::{
   impls::presence::{SiteReportObject, resolve_reports_for_site, set_community_site_removed},
@@ -26,10 +26,8 @@ pub async fn remove_community(
   local_user_view: LocalUserView,
 ) -> LemmyResult<Json<CommunityResponse>> {
   let community = Community::read(&mut context.pool(), data.community_id).await?;
-  check_community_mod_action(&local_user_view, &community, true, &mut context.pool()).await?;
-
-  // Verify its an admin (only an admin can remove a community)
-  is_admin(&local_user_view)?;
+  check_site_local_community_admin_action(&local_user_view, &community, &mut context.pool())
+    .await?;
 
   // Do the remove
   let community_id = data.community_id;

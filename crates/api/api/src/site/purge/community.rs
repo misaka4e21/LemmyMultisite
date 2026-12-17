@@ -3,7 +3,7 @@ use actix_web::web::Json;
 use lemmy_api_utils::{
   context::LemmyContext,
   send_activity::{ActivityChannel, SendActivityData},
-  utils::is_admin,
+  utils::{check_site_local_community_admin_action, is_admin},
 };
 use lemmy_db_schema::{
   impls::presence::delete_community_for_site,
@@ -34,6 +34,8 @@ pub async fn purge_community(
 
   // Read the community to get its images
   let community = Community::read(&mut context.pool(), data.community_id).await?;
+  check_site_local_community_admin_action(&local_user_view, &community, &mut context.pool())
+    .await?;
   if community.origin_local_site_id != Some(local_user_view.local_user.local_site_id) {
     return Err(LemmyErrorType::NotFound.into());
   }

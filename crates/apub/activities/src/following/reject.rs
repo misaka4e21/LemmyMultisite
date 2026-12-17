@@ -13,7 +13,10 @@ use activitypub_federation::{
   traits::{Activity, Actor, Object},
 };
 use either::Either::{Left, Right};
-use lemmy_api_utils::{context::LemmyContext, utils::check_community_deleted_removed};
+use lemmy_api_utils::{
+  context::LemmyContext,
+  utils::{check_community_deleted_removed, check_community_not_banned},
+};
 use lemmy_apub_objects::utils::protocol::InCommunity;
 use lemmy_db_schema::{
   source::{activity::ActivitySendTargets, community::CommunityActions},
@@ -101,6 +104,12 @@ impl Activity for RejectFollow {
     let community = object.community(context).await?;
 
     check_community_deleted_removed(&community)?;
+    check_community_not_banned(
+      &mut context.pool(),
+      context.site_view()?.local_site.id,
+      community.id,
+    )
+    .await?;
 
     // remove the follow
     CommunityActions::unfollow(&mut context.pool(), person.id, community.id).await?;

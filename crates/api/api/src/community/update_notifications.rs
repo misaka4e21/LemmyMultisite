@@ -1,7 +1,7 @@
 use crate::community::do_follow_community;
 use activitypub_federation::config::Data;
 use actix_web::web::Json;
-use lemmy_api_utils::context::LemmyContext;
+use lemmy_api_utils::{context::LemmyContext, utils::check_community_not_banned};
 use lemmy_db_schema::source::community::{Community, CommunityActions};
 use lemmy_db_schema_file::enums::CommunityNotificationsMode;
 use lemmy_db_views_community::api::EditCommunityNotifications;
@@ -15,6 +15,12 @@ pub async fn edit_community_notifications(
   context: Data<LemmyContext>,
   local_user_view: LocalUserView,
 ) -> LemmyResult<Json<SuccessResponse>> {
+  check_community_not_banned(
+    &mut context.pool(),
+    local_user_view.local_user.local_site_id,
+    data.community_id,
+  )
+  .await?;
   CommunityActions::update_notification_state(
     data.community_id,
     local_user_view.person.id,

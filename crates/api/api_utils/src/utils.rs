@@ -15,9 +15,11 @@ use actix_web_httpauth::headers::authorization::{Authorization, Bearer};
 use chrono::{DateTime, Days, Local, TimeZone, Utc};
 use enum_map::{EnumMap, enum_map};
 use lemmy_db_schema::{
+  impls::presence::community_site_exists,
   source::{
     comment::{Comment, CommentActions, CommentLikeForm},
     community::{Community, CommunityActions, CommunityUpdateForm},
+    community_ban::CommunityBan,
     community_tag::{CommunityTag, PostCommunityTag},
     images::{ImageDetails, RemoteImage},
     instance::InstanceActions,
@@ -312,6 +314,7 @@ pub async fn check_community_user_action(
   pool: &mut DbPool<'_>,
 ) -> LemmyResult<()> {
   check_local_user_banned_or_deleted(local_user_view)?;
+  check_community_not_banned(pool, local_user_view.local_user.local_site_id, community.id).await?;
   check_community_deleted_removed(community)?;
   CommunityPersonBanView::check(pool, local_user_view.person.id, community.id).await?;
   PendingFollowerView::check_private_community_action(pool, local_user_view.person.id, community)
@@ -327,6 +330,18 @@ pub fn check_community_deleted_removed(community: &Community) -> LemmyResult<()>
   Ok(())
 }
 
+/// Rejects an action on a community banned for the acting site.
+pub async fn check_community_not_banned(
+  pool: &mut DbPool<'_>,
+  local_site_id: LocalSiteId,
+  community_id: CommunityId,
+) -> LemmyResult<()> {
+  if CommunityBan::is_banned_for_site(pool, local_site_id, community_id).await? {
+    return Err(LemmyErrorType::CommunityIsBlocked.into());
+  }
+  Ok(())
+}
+
 /// Check that the given user can perform a mod action in the community.
 ///
 /// In particular it checks that they're an admin or mod, wasn't banned and the community isn't
@@ -338,6 +353,7 @@ pub async fn check_community_mod_action(
   pool: &mut DbPool<'_>,
 ) -> LemmyResult<()> {
   check_local_user_banned_or_deleted(local_user_view)?;
+  check_community_not_banned(pool, local_user_view.local_user.local_site_id, community.id).await?;
   is_mod_or_admin(pool, local_user_view, community.id).await?;
   if !local_user_view.local_user.admin {
     CommunityPersonBanView::check(pool, local_user_view.person.id, community.id).await?;
@@ -352,7 +368,7 @@ pub async fn check_community_mod_action(
 }
 
 /// Authorizes changes to shared community state, which affect every site that sees it.
-pub async fn check_community_global_mod_action(
+pub async fn check_community_shared_action(
   local_user_view: &LocalUserView,
   community: &Community,
   allow_deleted: bool,
@@ -367,6 +383,31 @@ pub async fn check_community_global_mod_action(
     )
     .await
     .map_err(|_| LemmyErrorType::NotAModOrAdmin)?;
+  }
+  Ok(())
+}
+
+/// Authorizes actions on site-owned or explicitly moderated shared community state.
+pub async fn check_community_global_mod_action(
+  local_user_view: &LocalUserView,
+  community: &Community,
+  allow_deleted: bool,
+  pool: &mut DbPool<'_>,
+) -> LemmyResult<()> {
+  check_community_shared_action(local_user_view, community, allow_deleted, pool).await
+}
+
+/// Authorizes a site administrator action limited to the current site.
+pub async fn check_site_local_community_admin_action(
+  local_user_view: &LocalUserView,
+  community: &Community,
+  pool: &mut DbPool<'_>,
+) -> LemmyResult<()> {
+  is_admin(local_user_view)?;
+  let local_site_id = local_user_view.local_user.local_site_id;
+  check_community_not_banned(pool, local_site_id, community.id).await?;
+  if !community_site_exists(pool, local_site_id, community.id).await? {
+    return Err(LemmyErrorType::NotFound.into());
   }
   Ok(())
 }
@@ -1404,6 +1445,115 @@ mod tests {
         .await
         .is_ok()
     );
+    Instance::delete(pool, other_instance.id).await?;
+    data.delete(pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn site_local_community_helpers_require_admin_and_visibility() -> LemmyResult<()> {
+    use lemmy_db_schema::{
+      impls::presence::ensure_community_site,
+      source::{
+        community::CommunityInsertForm,
+        community_ban::{CommunityBan, CommunityBanForm},
+        instance::Instance,
+        local_site::{LocalSite, LocalSiteInsertForm},
+        local_user::{LocalUser, LocalUserInsertForm},
+        person::PersonInsertForm,
+        site::SiteUpsertForm,
+      },
+    };
+
+    let context = LemmyContext::init_test_context().await;
+    let pool = &mut context.pool();
+    let data = TestData::create(pool).await?;
+    LocalUser::create(
+      pool,
+      &LocalUserInsertForm {
+        local_site_id: data.local_site.id,
+        ..LocalUserInsertForm::test_form_admin(data.person.id)
+      },
+      vec![],
+    )
+    .await?;
+    let admin = LocalUserView::read_person(pool, data.person.id).await?;
+
+    let member_person = Person::create(
+      pool,
+      &PersonInsertForm::test_form(data.instance.id, "site_local_member"),
+    )
+    .await?;
+    LocalUser::create(
+      pool,
+      &LocalUserInsertForm {
+        local_site_id: data.local_site.id,
+        ..LocalUserInsertForm::test_form(member_person.id)
+      },
+      vec![],
+    )
+    .await?;
+    let member = LocalUserView::read_person(pool, member_person.id).await?;
+
+    let remote = Community::create(
+      pool,
+      &CommunityInsertForm {
+        local: Some(false),
+        ..CommunityInsertForm::new(data.instance.id, "site_local_remote".into(), "key".into())
+      },
+    )
+    .await?;
+
+    assert!(
+      check_site_local_community_admin_action(&admin, &remote, pool)
+        .await
+        .is_err()
+    );
+    ensure_community_site(pool, data.local_site.id, remote.id).await?;
+    assert!(
+      check_site_local_community_admin_action(&admin, &remote, pool)
+        .await
+        .is_ok()
+    );
+    assert!(
+      check_site_local_community_admin_action(&member, &remote, pool)
+        .await
+        .is_err()
+    );
+
+    let other_instance = Instance::read_or_create(pool, "site-local-other.example").await?;
+    let other_site = Site::create(
+      pool,
+      &SiteUpsertForm::new("other".into(), other_instance.id),
+    )
+    .await?;
+    let other_system = Person::create(
+      pool,
+      &PersonInsertForm::test_form(other_instance.id, "site_local_other_system"),
+    )
+    .await?;
+    let other_local_site = LocalSite::create(
+      pool,
+      &LocalSiteInsertForm::new(
+        other_site.id,
+        other_system.id,
+        other_instance.domain.clone(),
+      ),
+    )
+    .await?;
+
+    CommunityBan::ban(pool, &CommunityBanForm::new(data.local_site.id, remote.id)).await?;
+    assert!(
+      check_community_not_banned(pool, data.local_site.id, remote.id)
+        .await
+        .is_err()
+    );
+    assert!(
+      check_community_not_banned(pool, other_local_site.id, remote.id)
+        .await
+        .is_ok()
+    );
+
     Instance::delete(pool, other_instance.id).await?;
     data.delete(pool).await
   }

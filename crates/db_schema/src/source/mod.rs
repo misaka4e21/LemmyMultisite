@@ -9,6 +9,7 @@ pub mod combined;
 pub mod comment;
 pub mod comment_report;
 pub mod community;
+pub mod community_ban;
 #[cfg(feature = "full")]
 pub mod community_community_follow;
 pub mod community_invitation;

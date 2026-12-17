@@ -31,7 +31,9 @@ pub struct AdminUserSecurityView {
   pub totp_2fa_enabled: bool,
   pub email_verified: bool,
   pub accepted_application: bool,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub registration_ip: Option<IpNet>,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub last_ip: Option<IpNet>,
   pub ip_history: Vec<UserIpHistoryView>,
   pub sessions: Vec<AdminLoginSessionView>,
@@ -41,6 +43,7 @@ pub struct AdminUserSecurityView {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
 pub struct UserIpHistoryView {
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub ip_address: IpNet,
   #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub first_seen_at: OffsetDateTime,
@@ -70,7 +73,9 @@ pub struct AdminActionLogView {
   pub target_name: Option<String>,
   pub action: AdminActionKind,
   pub reason: Option<String>,
+  #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub ip_address: Option<IpNet>,
+  #[cfg_attr(feature = "ts-rs", ts(type = "unknown"))]
   pub details: serde_json::Value,
   #[cfg_attr(feature = "ts-rs", ts(type = "string"))]
   pub created_at: OffsetDateTime,

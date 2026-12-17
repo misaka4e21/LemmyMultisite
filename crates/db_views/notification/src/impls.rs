@@ -15,7 +15,8 @@ use lemmy_db_schema::{
   utils::{
     limit_fetch,
     queries::filters::{
-      filter_blocked, filter_home_hidden_followers_accepted, filter_private_or_followed,
+      filter_blocked, filter_home_hidden_followers_accepted,
+      filter_not_banned_community_for_instance, filter_private_or_followed,
     },
   },
 };
@@ -67,6 +68,13 @@ impl NotificationView {
           .is_null()
           .or(filter_home_hidden_followers_accepted()),
       )
+      .filter(
+        community::id
+          .is_null()
+          .or(filter_not_banned_community_for_instance(
+            my_person.instance_id,
+          )),
+      )
       // Don't count replies from blocked users
       .filter(filter_blocked())
       .select(count(notification::id))
@@ -97,6 +105,13 @@ impl NotificationView {
         my_person.id,
         my_person.origin_local_site_id,
       ))
+      .filter(
+        community::id
+          .is_null()
+          .or(filter_not_banned_community_for_instance(
+            my_person.instance_id,
+          )),
+      )
       .select(NotificationViewInternal::as_select())
       .get_result::<NotificationViewInternal>(conn)
       .await
@@ -160,6 +175,13 @@ impl NotificationQuery {
           community::id
             .is_null()
             .or(filter_home_hidden_followers_accepted()),
+        )
+        .filter(
+          community::id
+            .is_null()
+            .or(filter_not_banned_community_for_instance(
+              my_person.instance_id,
+            )),
         )
         .limit(limit)
         .select(NotificationViewInternal::as_select())

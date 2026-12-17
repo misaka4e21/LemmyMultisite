@@ -12,7 +12,10 @@ use crate::{
     post::Post,
   },
   traits::{ApubActor, Bannable, Blockable, Followable},
-  utils::{format_actor_url, queries::filters::filter_is_subscribed},
+  utils::{
+    format_actor_url,
+    queries::filters::{filter_is_subscribed, filter_not_banned_community},
+  },
 };
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -350,6 +353,7 @@ impl Community {
 
   pub async fn get_random_community_id(
     pool: &mut DbPool<'_>,
+    local_site_id: LocalSiteId,
     type_: &Option<ListingType>,
     show_nsfw: Option<bool>,
   ) -> LemmyResult<CommunityId> {
@@ -372,6 +376,7 @@ impl Community {
         .filter(not(community::deleted.or(community::removed)))
         .filter(community::access_policy.ne("private"))
         .filter(community::directory_visible.eq(true))
+        .filter(filter_not_banned_community(local_site_id))
         .order(community::random_number.asc())
         .select(community::id)
         .into_boxed();

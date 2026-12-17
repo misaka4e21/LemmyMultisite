@@ -6,7 +6,9 @@ use lemmy_api_utils::{
   context::LemmyContext,
   send_activity::{ActivityChannel, SendActivityData},
   tenant::TenantContext,
-  utils::{check_community_deleted_removed, check_local_user_banned_or_deleted},
+  utils::{
+    check_community_deleted_removed, check_community_not_banned, check_local_user_banned_or_deleted,
+  },
 };
 use lemmy_db_schema::{
   source::{
@@ -37,6 +39,7 @@ pub async fn create_multi_community_entry(
 
   let community = Community::read(&mut context.pool(), community_id).await?;
   check_community_deleted_removed(&community)?;
+  check_community_not_banned(&mut context.pool(), tenant.local_site().id, community.id).await?;
 
   MultiCommunityEntry::check_entry_limit(&mut context.pool(), data.id).await?;
 

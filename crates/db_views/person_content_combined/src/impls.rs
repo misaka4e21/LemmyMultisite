@@ -12,7 +12,10 @@ use lemmy_db_schema::{
   traits::InternalToCombinedView,
   utils::{
     limit_fetch,
-    queries::filters::{filter_home_hidden_followers_accepted, filter_private_or_followed},
+    queries::filters::{
+      filter_home_hidden_followers_accepted, filter_not_banned_community_for_instance,
+      filter_private_or_followed,
+    },
   },
 };
 use lemmy_db_schema_file::{
@@ -135,6 +138,7 @@ impl PersonContentCombinedQuery {
     let mut query = Self::joins(my_person_id, local_instance_id)
       // The creator id filter
       .filter(person_content_combined::creator_id.eq(self.creator_id))
+      .filter(filter_not_banned_community_for_instance(local_instance_id))
       .filter(filter_private_or_followed())
       .filter(filter_home_hidden_followers_accepted())
       .select(PostCommentCombinedViewInternal::as_select())

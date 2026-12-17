@@ -754,6 +754,16 @@ fn create_modlog_items(
           ),
           settings,
         ),
+        ModlogKind::AdminBanCommunity => build_modlog_item(
+          r,
+          &modlog_url,
+          if r.modlog.is_revert {
+            format!("Unbanned community {}", target_community_name)
+          } else {
+            format!("Banned community {}", target_community_name)
+          },
+          settings,
+        ),
       }
     })
     .collect::<LemmyResult<Vec<Item>>>()?;

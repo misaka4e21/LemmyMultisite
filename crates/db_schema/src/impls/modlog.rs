@@ -1,5 +1,6 @@
 use crate::source::{
   comment::Comment,
+  community::Community,
   modlog::{Modlog, ModlogInsertForm},
   person::Person,
   post::Post,
@@ -164,6 +165,20 @@ impl<'a> ModlogInsertForm<'a> {
       target_person_id: community_owner_id,
       target_instance_id: Some(mod_person.instance_id),
       ..ModlogInsertForm::new(ModlogKind::AdminRemoveCommunity, !removed, mod_person.id)
+    }
+  }
+
+  pub fn admin_ban_community(
+    mod_person: &Person,
+    community: &Community,
+    banned: bool,
+    reason: &'a str,
+  ) -> Self {
+    Self {
+      reason: Some(reason),
+      target_community_id: Some(community.id),
+      target_instance_id: Some(community.instance_id),
+      ..ModlogInsertForm::new(ModlogKind::AdminBanCommunity, !banned, mod_person.id)
     }
   }
 

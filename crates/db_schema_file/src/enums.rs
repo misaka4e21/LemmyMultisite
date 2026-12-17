@@ -465,4 +465,5 @@ pub enum ModlogKind {
   ModLockComment,
   ModWarnComment,
   ModWarnPost,
+  AdminBanCommunity,
 }

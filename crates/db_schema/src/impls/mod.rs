@@ -4,6 +4,7 @@ pub mod admin_action_log;
 pub mod comment;
 pub mod comment_report;
 pub mod community;
+pub mod community_ban;
 pub mod community_community_follow;
 pub mod community_invitation;
 pub mod community_report;

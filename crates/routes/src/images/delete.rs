@@ -4,7 +4,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   request::delete_queued_image_alias,
   tenant::TenantContext,
-  utils::{is_admin, is_mod_or_admin},
+  utils::{check_community_shared_action, is_admin},
 };
 use lemmy_db_schema::source::{
   community::{Community, CommunityUpdateForm},
@@ -76,7 +76,7 @@ pub async fn delete_community_icon(
   local_user_view: LocalUserView,
 ) -> LemmyResult<Json<SuccessResponse>> {
   let community = Community::read(&mut context.pool(), data.id).await?;
-  is_mod_or_admin(&mut context.pool(), &local_user_view, community.id).await?;
+  check_community_shared_action(&local_user_view, &community, false, &mut context.pool()).await?;
 
   delete_old_image(
     &community.icon,
@@ -102,7 +102,7 @@ pub async fn delete_community_banner(
   local_user_view: LocalUserView,
 ) -> LemmyResult<Json<SuccessResponse>> {
   let community = Community::read(&mut context.pool(), data.id).await?;
-  is_mod_or_admin(&mut context.pool(), &local_user_view, community.id).await?;
+  check_community_shared_action(&local_user_view, &community, false, &mut context.pool()).await?;
 
   delete_old_image(
     &community.banner,

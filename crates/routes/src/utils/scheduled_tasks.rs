@@ -21,9 +21,10 @@ use lemmy_api_utils::{
 use lemmy_db_schema::{
   impls::media_backfill::backfill_media_content,
   source::{
+    installation_instance_denylist::InstallationInstanceDenylist,
     instance::{Instance, InstanceForm},
     local_user::LocalUser,
-    media::{MediaObject, MediaReference},
+    media::{MediaDeletionQueueRow, MediaObject, MediaReference},
     post::{Post, PostUpdateForm},
   },
   utils::DELETED_REPLACEMENT_TEXT,
@@ -112,6 +113,10 @@ pub async fn setup(context: Data<LemmyContext>) -> LemmyResult<()> {
         .await
         .inspect_err(|e| warn!("Failed to delete expired invitations: {e}"))
         .ok();
+      cleanup_expired_installation_denylist(&mut context.pool())
+        .await
+        .inspect_err(|e| warn!("Failed to clean expired installation denylist entries: {e}"))
+        .ok();
       plugin_hook_after("scheduled_task_1_hour", &());
     }
   });
@@ -188,10 +193,21 @@ pub async fn setup(context: Data<LemmyContext>) -> LemmyResult<()> {
   }
 }
 
+async fn cleanup_expired_installation_denylist(pool: &mut DbPool<'_>) -> LemmyResult<()> {
+  let removed = InstallationInstanceDenylist::delete_expired(pool).await?;
+  if removed > 0 {
+    lemmy_apub_objects::utils::functions::invalidate_all_local_site_data_cache();
+  }
+  Ok(())
+}
+
 async fn retry_pending_media_deletions(context: &LemmyContext) {
   if let Err(error) = backfill_media_content(&mut context.pool()).await {
     warn!("Failed to backfill media references; media deletion remains disabled: {error}");
     return;
+  }
+  if let Err(error) = MediaDeletionQueueRow::remove_stale(&mut context.pool()).await {
+    warn!("Failed to remove stale media deletion queue rows: {error}");
   }
   match MediaObject::queued_aliases(&mut context.pool()).await {
     Ok(aliases) => {
@@ -708,7 +724,7 @@ async fn update_linked_instance_count(pool: &mut DbPool<'_>) -> LemmyResult<()> 
   info!("Updating the linked instance count...");
 
   let mut linked_instance_counts = Vec::new();
-  for site_view in SiteView::read_all(pool).await? {
+  for site_view in SiteView::read_all_enabled(pool).await? {
     let count = FederatedInstanceView::count(pool, site_view.local_site.id).await?;
     linked_instance_counts.push((site_view.local_site.id, count));
   }
@@ -858,7 +874,7 @@ async fn delete_invitations_when_expired(pool: &mut DbPool<'_>) -> LemmyResult<(
 /// Find all unpublished posts with scheduled date in the future, and publish them.
 async fn publish_scheduled_posts(context: &Data<LemmyContext>) -> LemmyResult<()> {
   let pool = &mut context.pool();
-  let sites = SiteView::read_all(pool).await?;
+  let sites = SiteView::read_all_enabled(pool).await?;
   let mut scheduled_posts = Vec::new();
   for site_view in sites {
     let conn = &mut get_conn(pool).await?;

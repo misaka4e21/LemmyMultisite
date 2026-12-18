@@ -53,6 +53,7 @@ use lemmy_db_views_local_image::LocalImageView;
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::{connection::DbPool, dburl::DbUrl, traits::Crud};
+pub use lemmy_utils::utils::validation::password_length_check;
 use lemmy_utils::{
   CACHE_DURATION_LONG, MAX_COMMENT_DEPTH_LIMIT, cache_duration,
   error::{
@@ -512,15 +513,6 @@ pub fn check_private_messages_enabled(local_user_view: &LocalUserView) -> Result
   }
 }
 
-/// Checks the password length
-pub fn password_length_check(pass: &str) -> LemmyResult<()> {
-  if !(10..=60).contains(&pass.chars().count()) {
-    Err(LemmyErrorType::InvalidPassword.into())
-  } else {
-    Ok(())
-  }
-}
-
 /// Checks for a honeypot. If this field is filled, fail the rest of the function
 pub fn honeypot_check(honeypot: &Option<String>) -> LemmyResult<()> {
   if honeypot.is_some() && honeypot != &Some(String::new()) {
@@ -542,6 +534,8 @@ pub fn local_site_rate_limit_to_rate_limit_config(
     ActionType::Search => (l.search_max_requests, l.search_interval_seconds),
     ActionType::ImportUserSettings => (l.import_user_settings_max_requests, l.import_user_settings_interval_seconds),
     ActionType::ResendVerificationEmail => (l.resend_verification_email_max_requests, l.resend_verification_email_interval_seconds),
+    ActionType::InstallationMessage => (120, 60),
+    ActionType::InstallationLogin => (10, 900),
   }
   .map(|_key, (max_requests, interval)| BucketConfig {
     max_requests: u32::try_from(max_requests).unwrap_or(0),

@@ -448,6 +448,61 @@ diesel::table! {
 }
 
 diesel::table! {
+    use diesel::sql_types::*;
+
+    installation_admin_session (id) {
+        id -> Int8,
+        admin_id -> Int8,
+        jti -> Text,
+        created_at -> Timestamptz,
+        expires_at -> Timestamptz,
+        revoked_at -> Nullable<Timestamptz>,
+        ip -> Nullable<Text>,
+        user_agent -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    installation_audit_log (id) {
+        id -> Int4,
+        admin_id -> Nullable<Int8>,
+        admin_username -> Text,
+        action -> Text,
+        target_kind -> Text,
+        target_id -> Nullable<Text>,
+        details -> Jsonb,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    installation_instance_denylist (id) {
+        id -> Int4,
+        domain -> Text,
+        reason -> Text,
+        expires_at -> Nullable<Timestamptz>,
+        created_by -> Nullable<Int8>,
+        created_at -> Timestamptz,
+        updated_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    installation_setting (key) {
+        key -> Text,
+        value -> Text,
+        updated_by -> Nullable<Int8>,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     instance (id) {
         id -> Int4,
         #[max_length = 255]
@@ -1323,6 +1378,18 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    use diesel::sql_types::*;
+
+    media_deletion_queue (media_id) {
+        media_id -> Int8,
+        queued_at -> Timestamptz,
+        attempts -> Int4,
+        last_attempt_at -> Nullable<Timestamptz>,
+        last_error -> Nullable<Text>,
+    }
+}
+
 diesel::joinable!(comment -> community (community_id));
 diesel::joinable!(comment -> language (language_id));
 diesel::joinable!(comment -> person (creator_id));
@@ -1349,6 +1416,10 @@ diesel::joinable!(federation_blocklist -> instance (instance_id));
 diesel::joinable!(federation_blocklist -> local_site (local_site_id));
 diesel::joinable!(federation_queue_state -> instance (instance_id));
 diesel::joinable!(federation_queue_state -> local_site (local_site_id));
+diesel::joinable!(installation_admin_session -> installation_admin (admin_id));
+diesel::joinable!(installation_audit_log -> installation_admin (admin_id));
+diesel::joinable!(installation_instance_denylist -> installation_admin (created_by));
+diesel::joinable!(installation_setting -> installation_admin (updated_by));
 diesel::joinable!(instance_actions -> instance (instance_id));
 diesel::joinable!(instance_actions -> person (person_id));
 diesel::joinable!(local_site -> multi_community (suggested_multi_community_id));
@@ -1363,6 +1434,7 @@ diesel::joinable!(protected_media_reference -> media_reference (media_reference_
 diesel::joinable!(protected_media_reference -> post (post_id));
 diesel::joinable!(protected_media_reference -> private_message (private_message_id));
 diesel::joinable!(protected_media_reference -> local_site (local_site_id));
+diesel::joinable!(media_deletion_queue -> media_object (media_id));
 diesel::joinable!(local_user -> local_site (local_site_id));
 diesel::joinable!(local_user -> person (person_id));
 diesel::joinable!(local_user_invite -> local_user (local_user_id));
@@ -1448,6 +1520,10 @@ diesel::allow_tables_to_appear_in_same_query!(
   instance,
   instance_actions,
   installation_admin,
+  installation_admin_session,
+  installation_audit_log,
+  installation_instance_denylist,
+  installation_setting,
   internal_activity_delivery,
   language,
   local_site,
@@ -1465,6 +1541,7 @@ diesel::allow_tables_to_appear_in_same_query!(
   multi_community_follow,
   multi_community_site,
   media_object,
+  media_deletion_queue,
   media_reference,
   notification,
   oauth_account,

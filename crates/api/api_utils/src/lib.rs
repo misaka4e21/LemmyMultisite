@@ -1,6 +1,7 @@
 pub mod build_response;
 pub mod claims;
 pub mod context;
+pub mod federation_config;
 pub mod installation_admin;
 pub mod notify;
 pub mod plugins;

@@ -234,6 +234,14 @@ mod tests {
           max_requests: 5,
           interval: 60,
         },
+        ActionType::InstallationMessage => BucketConfig {
+          max_requests: 0,
+          interval: 0,
+        },
+        ActionType::InstallationLogin => BucketConfig {
+          max_requests: 0,
+          interval: 0,
+        },
     }
   }
 

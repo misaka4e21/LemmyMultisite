@@ -10,6 +10,7 @@ use translations::Lang;
 
 pub mod account;
 pub mod admin;
+pub mod installation_settings;
 pub mod notifications;
 mod send;
 

@@ -8,18 +8,16 @@ site_password="${MULTISITE_SITE_ADMIN_PASSWORD:-lemmy-site-password}"
 
 login=$(curl --fail --silent --show-error \
   -H 'Content-Type: application/json' \
-  -H 'Host: lemmy-alpha' \
   -d "{\"username\":\"$install_user\",\"password\":\"$install_password\"}" \
   "$base_url/api/v4/installation/login")
 token=$(printf '%s' "$login" | python3 -c 'import json,sys; print(json.load(sys.stdin)["jwt"])')
 
 existing=$(curl --fail --silent --show-error \
   -H "Authorization: Bearer $token" \
-  -H 'Host: lemmy-alpha' \
   "$base_url/api/v4/installation/sites")
 
 for site in beta gamma delta epsilon; do
-  if printf '%s' "$existing" | SITE="$site" python3 -c 'import json,sys; import os; host="lemmy-"+os.environ["SITE"]; sys.exit(0 if any(s["local_site"]["hostname"] == host for s in json.load(sys.stdin)) else 1)'; then
+  if printf '%s' "$existing" | SITE="$site" python3 -c 'import json,sys; import os; host="lemmy-"+os.environ["SITE"]; sys.exit(0 if any(s["hostname"] == host for s in json.load(sys.stdin)) else 1)'; then
     printf '%s already exists\n' "lemmy-$site"
     continue
   fi
@@ -27,7 +25,6 @@ for site in beta gamma delta epsilon; do
   curl --fail --silent --show-error \
     -H "Authorization: Bearer $token" \
     -H 'Content-Type: application/json' \
-    -H 'Host: lemmy-alpha' \
     -d "{\"hostname\":\"lemmy-$site\",\"site_name\":\"lemmy-$site\",\"admin_username\":\"lemmy_$site\",\"admin_password\":\"$site_password\"}" \
     "$base_url/api/v4/installation/sites" >/dev/null
   printf '%s created\n' "lemmy-$site"

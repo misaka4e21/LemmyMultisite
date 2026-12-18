@@ -41,3 +41,9 @@ impl From<String> for SensitiveString {
     SensitiveString(t)
   }
 }
+
+impl From<&str> for SensitiveString {
+  fn from(t: &str) -> Self {
+    SensitiveString(t.to_string())
+  }
+}

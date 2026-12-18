@@ -1,23 +1,27 @@
 use crate::source::{
   comment::Comment,
   community::Community,
-  media::{MediaObject, MediaObjectInsertForm, MediaReference, MediaReferenceInsertForm},
+  media::{
+    MediaDeletionQueueRow, MediaObject, MediaObjectInsertForm, MediaReference,
+    MediaReferenceInsertForm,
+  },
   multi_community::MultiCommunity,
   person::Person,
   post::Post,
   private_message::PrivateMessage,
   site::Site,
 };
+use chrono::Utc;
 use diesel::{
-  ExpressionMethods, JoinOnDsl, OptionalExtension, PgExpressionMethods, QueryDsl,
-  dsl::{delete, exists, insert_into},
+  ExpressionMethods, JoinOnDsl, OptionalExtension, PgExpressionMethods, QueryDsl, SelectableHelper,
+  dsl::{delete, exists, insert_into, update},
   select,
 };
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, RunQueryDsl, pg::AsyncPgConnection};
 use lemmy_db_schema_file::schema::{
-  comment, comment_site, community, community_site, local_site, media_object, media_reference,
-  multi_community, multi_community_site, person, person_site, post, post_site, private_message,
-  private_message_site, site,
+  comment, comment_site, community, community_site, local_site, media_deletion_queue, media_object,
+  media_reference, multi_community, multi_community_site, person, person_site, post, post_site,
+  private_message, private_message_site, site,
 };
 use lemmy_diesel_utils::connection::{DbPool, get_conn};
 use lemmy_utils::{
@@ -104,6 +108,16 @@ impl MediaObject {
       .with_lemmy_type(LemmyErrorType::NotFound)
   }
 
+  pub async fn read(pool: &mut DbPool<'_>, id: i64) -> LemmyResult<Option<Self>> {
+    let conn = &mut get_conn(pool).await?;
+    media_object::table
+      .find(id)
+      .first(conn)
+      .await
+      .optional()
+      .with_lemmy_type(LemmyErrorType::NotFound)
+  }
+
   pub async fn deletion_queued(pool: &mut DbPool<'_>, media_id: i64) -> LemmyResult<bool> {
     let conn = &mut get_conn(pool).await?;
     Ok(
@@ -138,6 +152,21 @@ impl MediaObject {
     )
   }
 
+  pub async fn list_deletion_queue(
+    pool: &mut DbPool<'_>,
+  ) -> LemmyResult<Vec<(Self, MediaDeletionQueueRow)>> {
+    let conn = &mut get_conn(pool).await?;
+    media_object::table
+      .inner_join(
+        media_deletion_queue::table.on(media_object::id.eq(media_deletion_queue::media_id)),
+      )
+      .order_by(media_object::canonical_pictrs_alias)
+      .select((Self::as_select(), MediaDeletionQueueRow::as_select()))
+      .load(conn)
+      .await
+      .map_err(Into::into)
+  }
+
   pub async fn delete_queued_by_alias(pool: &mut DbPool<'_>, alias: &str) -> LemmyResult<usize> {
     let conn = &mut get_conn(pool).await?;
     Ok(
@@ -167,6 +196,67 @@ impl MediaObject {
       .execute(conn)
       .await
       .with_lemmy_type(LemmyErrorType::Deleted)
+  }
+}
+
+impl MediaDeletionQueueRow {
+  pub async fn enqueue(pool: &mut DbPool<'_>, media_id: i64) -> LemmyResult<Self> {
+    let conn = &mut get_conn(pool).await?;
+    diesel::sql_query(
+      "INSERT INTO media_deletion_queue (media_id) VALUES ($1) ON CONFLICT DO NOTHING",
+    )
+    .bind::<diesel::sql_types::BigInt, _>(media_id)
+    .execute(conn)
+    .await
+    .with_lemmy_type(LemmyErrorType::CouldntCreate)?;
+    Self::read(pool, media_id)
+      .await?
+      .ok_or(LemmyErrorType::NotFound.into())
+  }
+
+  pub async fn read(pool: &mut DbPool<'_>, media_id: i64) -> LemmyResult<Option<Self>> {
+    let conn = &mut get_conn(pool).await?;
+    media_deletion_queue::table
+      .find(media_id)
+      .first(conn)
+      .await
+      .optional()
+      .with_lemmy_type(LemmyErrorType::NotFound)
+  }
+
+  pub async fn record_attempt(
+    pool: &mut DbPool<'_>,
+    media_id: i64,
+    last_error: Option<&str>,
+  ) -> LemmyResult<Self> {
+    let conn = &mut get_conn(pool).await?;
+    Self::record_attempt_in_conn(conn, media_id, last_error).await
+  }
+
+  pub async fn record_attempt_in_conn(
+    conn: &mut AsyncPgConnection,
+    media_id: i64,
+    last_error: Option<&str>,
+  ) -> LemmyResult<Self> {
+    update(media_deletion_queue::table.find(media_id))
+      .set((
+        media_deletion_queue::attempts.eq(media_deletion_queue::attempts + 1),
+        media_deletion_queue::last_attempt_at.eq(Some(Utc::now())),
+        media_deletion_queue::last_error.eq(last_error.map(ToString::to_string)),
+      ))
+      .get_result(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::CouldntUpdate)
+  }
+
+  pub async fn remove_stale(pool: &mut DbPool<'_>) -> LemmyResult<usize> {
+    let conn = &mut get_conn(pool).await?;
+    diesel::sql_query(
+      "DELETE FROM media_deletion_queue q WHERE NOT EXISTS (SELECT 1 FROM media_object o WHERE o.id = q.media_id)",
+    )
+    .execute(conn)
+    .await
+    .with_lemmy_type(LemmyErrorType::Deleted)
   }
 }
 
@@ -1163,6 +1253,51 @@ mod tests {
     Person::delete(pool, other_owner.id).await?;
     Instance::delete(pool, second_instance.id).await?;
     data.delete(pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn media_deletion_queue_records_attempts() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let unique = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let form = MediaObjectInsertForm {
+      content_hash: format!("queue-content-{unique}"),
+      canonical_pictrs_alias: format!("queue_alias_{unique}"),
+      size_bytes: 10,
+      width: 1,
+      height: 1,
+      content_type: "image/png".to_string(),
+      blurhash: None,
+    };
+    let (media, _) = MediaObject::create_or_read(pool, &form).await?;
+    {
+      let conn = &mut get_conn(pool).await?;
+      diesel::sql_query("INSERT INTO media_deletion_queue (media_id) VALUES ($1)")
+        .bind::<diesel::sql_types::BigInt, _>(media.id)
+        .execute(conn)
+        .await?;
+    }
+
+    let row = MediaDeletionQueueRow::read(pool, media.id)
+      .await?
+      .ok_or(LemmyErrorType::NotFound)?;
+    assert_eq!(row.attempts, 0);
+    let row =
+      MediaDeletionQueueRow::record_attempt(pool, media.id, Some("pictrs unavailable")).await?;
+    assert_eq!(row.attempts, 1);
+    assert_eq!(row.last_error.as_deref(), Some("pictrs unavailable"));
+    assert!(
+      MediaObject::list_deletion_queue(pool)
+        .await?
+        .iter()
+        .any(|(queued, queue)| queued.id == media.id && queue.attempts == 1)
+    );
+
+    MediaObject::delete_queued_by_alias(pool, &media.canonical_pictrs_alias).await?;
+    assert!(MediaDeletionQueueRow::read(pool, media.id).await?.is_none());
+    assert_eq!(MediaDeletionQueueRow::remove_stale(pool).await?, 0);
+    Ok(())
   }
 
   #[tokio::test]

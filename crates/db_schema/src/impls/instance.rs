@@ -1,5 +1,6 @@
 use crate::{
   diesel::dsl::IntervalDsl,
+  source::installation_instance_denylist::InstallationInstanceDenylist,
   source::instance::{
     Instance, InstanceActions, InstanceBanForm, InstanceCommunitiesBlockForm, InstanceForm,
     InstancePersonsBlockForm,
@@ -192,6 +193,12 @@ impl Instance {
     pool: &mut DbPool<'_>,
     local_site_id: lemmy_db_schema_file::newtypes::LocalSiteId,
   ) -> LemmyResult<Vec<(Self, bool, bool)>> {
+    let installation_blocked: HashSet<String> =
+      InstallationInstanceDenylist::list_active_domains(pool)
+        .await?
+        .into_iter()
+        .map(|domain| domain.to_ascii_lowercase())
+        .collect();
     let conn = &mut get_conn(pool).await?;
     // this needs to be done in two steps because the meaning of the "blocked" column depends on the
     // existence of any value at all in the allowlist. (so a normal join wouldn't work)
@@ -200,7 +207,7 @@ impl Instance {
       .select(count_star().gt(0))
       .get_result::<bool>(conn)
       .await?;
-    if use_allowlist {
+    let mut rows = if use_allowlist {
       instance::table
         .left_join(
           federation_allowlist::table.on(
@@ -217,7 +224,7 @@ impl Instance {
         .order_by(instance::id)
         .get_results::<(Self, bool, bool)>(conn)
         .await
-        .with_lemmy_type(LemmyErrorType::NotFound)
+        .with_lemmy_type(LemmyErrorType::NotFound)?
     } else {
       instance::table
         .left_join(
@@ -235,8 +242,14 @@ impl Instance {
         .order_by(instance::id)
         .get_results::<(Self, bool, bool)>(conn)
         .await
-        .with_lemmy_type(LemmyErrorType::NotFound)
+        .with_lemmy_type(LemmyErrorType::NotFound)?
+    };
+    for (instance, allowed, _) in &mut rows {
+      if installation_blocked.contains(&instance.domain.to_ascii_lowercase()) {
+        *allowed = false;
+      }
     }
+    Ok(rows)
   }
 
   /// return hashset of dead instance ids

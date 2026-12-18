@@ -125,6 +125,7 @@ pub struct LocalSite {
   /// When the site was removed or archived.
   pub removed_at: Option<DateTime<Utc>>,
   /// Site-specific SMTP connection string. Falls back to the installation setting.
+  #[serde(skip_serializing)]
   pub smtp_connection: Option<String>,
   /// Site-specific sender address. Falls back to the installation setting.
   pub smtp_from_address: Option<String>,

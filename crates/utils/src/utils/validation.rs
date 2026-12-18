@@ -56,6 +56,15 @@ pub fn is_valid_actor_name(name: &str) -> LemmyResult<()> {
   }
 }
 
+/// Checks the password length.
+pub fn password_length_check(pass: &str) -> LemmyResult<()> {
+  if !(10..=60).contains(&pass.chars().count()) {
+    Err(LemmyErrorType::InvalidPassword.into())
+  } else {
+    Ok(())
+  }
+}
+
 pub fn is_valid_local_actor_name(name: &str, federation_enabled: bool) -> LemmyResult<()> {
   if federation_enabled {
     return is_valid_actor_name(name);

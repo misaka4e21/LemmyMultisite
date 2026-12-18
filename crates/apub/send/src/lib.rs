@@ -1,11 +1,15 @@
 use crate::{util::CancellableTask, worker::InstanceWorker};
-use activitypub_federation::config::FederationConfig;
-use lemmy_api_utils::context::LemmyContext;
+use lemmy_api_utils::{context::LemmyContext, federation_config::FederationConfigProvider};
 use lemmy_db_schema::source::instance::Instance;
 use lemmy_db_schema_file::{InstanceId, newtypes::LocalSiteId};
+use lemmy_db_views_site::SiteView;
 use lemmy_utils::{error::LemmyResult, settings::structs::FederationWorkerConfig};
 use stats::receive_print_stats;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+  collections::{HashMap, HashSet},
+  sync::Arc,
+  time::Duration,
+};
 use tokio::{
   sync::mpsc::{UnboundedSender, unbounded_channel},
   task::JoinHandle,
@@ -41,8 +45,8 @@ pub struct Opts {
 pub struct SendManager {
   opts: Opts,
   workers: HashMap<(LocalSiteId, InstanceId), CancellableTask>,
-  context: FederationConfig<LemmyContext>,
-  configs: Arc<HashMap<LocalSiteId, FederationConfig<LemmyContext>>>,
+  context: LemmyContext,
+  configs: Arc<dyn FederationConfigProvider>,
   stats_sender: UnboundedSender<FederationQueueStateWithDomain>,
   exit_print: JoinHandle<()>,
   federation_worker_config: FederationWorkerConfig,
@@ -51,8 +55,8 @@ pub struct SendManager {
 impl SendManager {
   fn new(
     opts: Opts,
-    context: FederationConfig<LemmyContext>,
-    configs: Arc<HashMap<LocalSiteId, FederationConfig<LemmyContext>>>,
+    context: LemmyContext,
+    configs: Arc<dyn FederationConfigProvider>,
     federation_worker_config: FederationWorkerConfig,
   ) -> Self {
     assert!(opts.process_count > 0);
@@ -76,8 +80,8 @@ impl SendManager {
 
   pub fn run(
     opts: Opts,
-    context: FederationConfig<LemmyContext>,
-    configs: Arc<HashMap<LocalSiteId, FederationConfig<LemmyContext>>>,
+    context: LemmyContext,
+    configs: Arc<dyn FederationConfigProvider>,
     config: FederationWorkerConfig,
   ) -> CancellableTask {
     CancellableTask::spawn(WORKER_EXIT_TIMEOUT, move |cancel| {
@@ -111,12 +115,30 @@ impl SendManager {
       self.opts.process_count, process_index
     );
     let mut pool = self.context.pool();
+    let change_notifier = self.configs.change_notifier();
     loop {
       let mut total_count = 0;
       let mut dead_count = 0;
       let mut disallowed_count = 0;
-      for (local_site_id, site_config) in self.configs.iter() {
-        let local_site_id = *local_site_id;
+      let sites = SiteView::read_all_enabled(&mut pool).await?;
+      let active_site_ids: HashSet<LocalSiteId> =
+        sites.iter().map(|site| site.local_site.id).collect();
+      let stale_workers: Vec<(LocalSiteId, InstanceId)> = self
+        .workers
+        .keys()
+        .filter(|(local_site_id, _)| !active_site_ids.contains(local_site_id))
+        .copied()
+        .collect();
+      for key in stale_workers {
+        if let Some(worker) = self.workers.remove(&key)
+          && let Err(e) = worker.cancel().await
+        {
+          tracing::error!("error stopping worker: {e}");
+        }
+      }
+      for site_view in &sites {
+        let local_site_id = site_view.local_site.id;
+        let site_config = self.configs.get_or_build(site_view).await?;
         let local_domain = site_config.domain();
         for (instance, allowed, is_dead) in
           Instance::read_federated_with_blocked_and_dead(&mut pool, local_site_id).await?
@@ -171,6 +193,13 @@ impl SendManager {
       );
       tokio::select! {
         () = sleep(INSTANCES_RECHECK_DELAY) => {},
+        _ = async {
+          if let Some(notifier) = &change_notifier {
+            notifier.notified().await;
+          } else {
+            std::future::pending::<()>().await;
+          }
+        } => {},
         _ = cancel.cancelled() => { return Ok(()) }
       }
     }
@@ -203,7 +232,7 @@ impl SendManager {
 mod test {
 
   use super::*;
-  use activitypub_federation::config::Data;
+  use activitypub_federation::config::{Data, FederationConfig};
   use chrono::DateTime;
   use lemmy_db_schema::source::{
     federation_allowlist::{FederationAllowList, FederationAllowListForm},
@@ -222,6 +251,24 @@ mod test {
     sync::{Arc, Mutex},
   };
   use tokio::spawn;
+
+  struct TestConfigProvider {
+    config: FederationConfig<LemmyContext>,
+  }
+
+  #[async_trait::async_trait]
+  impl FederationConfigProvider for TestConfigProvider {
+    async fn get_or_build(
+      &self,
+      _site_view: &SiteView,
+    ) -> LemmyResult<FederationConfig<LemmyContext>> {
+      Ok(self.config.clone())
+    }
+
+    async fn invalidate(&self, _local_site_id: LocalSiteId) {}
+
+    async fn invalidate_all(&self) {}
+  }
 
   struct TestData {
     send_manager: SendManager,
@@ -252,6 +299,7 @@ mod test {
         concurrent_sends_per_instance,
       };
       let pool = &mut context.pool();
+      Instance::delete_all(pool).await?;
       let local_instance = Instance::read_or_create(pool, "local.com").await?;
       let site = Site::create(
         pool,
@@ -275,9 +323,15 @@ mod test {
         Instance::read_or_create(pool, "gamma.com").await?,
       ];
 
-      let configs = Arc::new(HashMap::from([(local_site.id, federation_config.clone())]));
-      let send_manager =
-        SendManager::new(opts, federation_config, configs, federation_worker_config);
+      let provider: Arc<dyn FederationConfigProvider> = Arc::new(TestConfigProvider {
+        config: federation_config,
+      });
+      let send_manager = SendManager::new(
+        opts,
+        context.app_data().clone(),
+        provider,
+        federation_worker_config,
+      );
       Ok(Self {
         send_manager,
         context,
@@ -367,6 +421,75 @@ mod test {
     assert!(workers.contains_key(&(data.local_site_id, data.instances[2].id)));
 
     Person::delete(&mut data.context.pool(), person.id).await?;
+    data.cleanup().await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn send_manager_tracks_site_disabled_state() -> LemmyResult<()> {
+    use diesel::{ExpressionMethods, QueryDsl, dsl::update};
+    use diesel_async::RunQueryDsl;
+    use lemmy_db_schema_file::schema::local_site;
+    use lemmy_diesel_utils::connection::get_conn;
+
+    let mut data = TestData::init(1, 1).await?;
+    data.run().await?;
+    assert_eq!(3, data.send_manager.workers.len());
+
+    {
+      let mut pool = data.context.app_data().pool();
+      let conn = &mut get_conn(&mut pool).await?;
+      update(local_site::table.find(data.local_site_id))
+        .set(local_site::disabled.eq(true))
+        .execute(conn)
+        .await?;
+    }
+    data.run().await?;
+    assert!(data.send_manager.workers.is_empty());
+
+    {
+      let mut pool = data.context.app_data().pool();
+      let conn = &mut get_conn(&mut pool).await?;
+      update(local_site::table.find(data.local_site_id))
+        .set(local_site::disabled.eq(false))
+        .execute(conn)
+        .await?;
+    }
+    data.run().await?;
+    assert_eq!(3, data.send_manager.workers.len());
+
+    data.cleanup().await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn send_manager_skips_globally_denied_instances() -> LemmyResult<()> {
+    use lemmy_db_schema::source::installation_instance_denylist::{
+      InstallationInstanceDenylist, InstallationInstanceDenylistInsertForm,
+    };
+
+    let mut data = TestData::init(1, 1).await?;
+    let denied_instance_id = data.instances[0].id;
+    let denial = InstallationInstanceDenylist::create(
+      &mut data.context.pool(),
+      &InstallationInstanceDenylistInsertForm {
+        domain: data.instances[0].domain.clone(),
+        reason: "test".to_string(),
+        expires_at: None,
+        created_by: None,
+      },
+    )
+    .await?;
+    data.run().await?;
+    assert_eq!(2, data.send_manager.workers.len());
+    assert!(
+      !data
+        .send_manager
+        .workers
+        .keys()
+        .any(|(_, instance_id)| *instance_id == denied_instance_id)
+    );
+    InstallationInstanceDenylist::delete(&mut data.context.pool(), denial.id).await?;
     data.cleanup().await?;
     Ok(())
   }

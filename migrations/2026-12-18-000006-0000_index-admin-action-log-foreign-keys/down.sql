@@ -1,0 +1,2 @@
+DROP INDEX idx_admin_action_log_actor_person;
+DROP INDEX idx_admin_action_log_target_person;

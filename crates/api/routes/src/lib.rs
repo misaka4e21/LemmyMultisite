@@ -156,7 +156,7 @@ use lemmy_routes::images::{
 };
 use lemmy_utils::rate_limit::RateLimit;
 
-mod installation;
+pub mod installation;
 
 pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
   cfg.service(
@@ -176,9 +176,33 @@ pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
       .route("/modlog", get().to(get_mod_log))
       .service(
         scope("/installation")
-          .route("/login", post().to(installation::installation_admin_login))
+          .service(
+            resource("/login")
+              .wrap(rate_limit.installation_login())
+              .route(post().to(installation::installation_admin_login)),
+          )
+          .route("/logout", post().to(installation::installation_logout))
+          .route("/me", get().to(installation::installation_me))
+          .route(
+            "/password",
+            put().to(installation::installation_change_password),
+          )
+          .route("/admins", get().to(installation::installation_list_admins))
+          .route(
+            "/admins",
+            post().to(installation::installation_create_admin),
+          )
+          .route(
+            "/admins/{id}",
+            delete().to(installation::installation_delete_admin),
+          )
           .route("/sites", get().to(installation::installation_list_sites))
           .route("/sites", post().to(installation::installation_create_site))
+          .route("/sites/{id}", get().to(installation::installation_get_site))
+          .route(
+            "/sites/{id}/enable",
+            put().to(installation::installation_enable_site),
+          )
           .route(
             "/sites/{id}/disable",
             put().to(installation::installation_disable_site),
@@ -190,7 +214,40 @@ pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
           .route(
             "/sites/{id}/hostname",
             put().to(installation::installation_change_hostname),
-          ),
+          )
+          .route(
+            "/removed-sites",
+            get().to(installation::installation_list_removed_sites),
+          )
+          .route(
+            "/settings",
+            get().to(installation::installation_get_settings),
+          )
+          .route(
+            "/settings/email",
+            put().to(installation::installation_update_email_settings),
+          )
+          .route(
+            "/denylist",
+            get().to(installation::installation_list_denylist),
+          )
+          .route(
+            "/denylist",
+            post().to(installation::installation_create_denylist),
+          )
+          .route(
+            "/denylist/{id}",
+            delete().to(installation::installation_delete_denylist),
+          )
+          .route(
+            "/media/deletion-queue",
+            get().to(installation::installation_list_media_deletion_queue),
+          )
+          .route(
+            "/media/deletion-queue/retry",
+            post().to(installation::installation_retry_media_deletion_queue),
+          )
+          .route("/audit", get().to(installation::installation_list_audit)),
       )
       .service(
         resource("/search")

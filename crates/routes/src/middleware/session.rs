@@ -11,6 +11,7 @@ use lemmy_api_utils::{
   tenant::TenantContext,
   utils::{local_user_view_from_jwt, read_auth_token},
 };
+use lemmy_utils::installation::is_installation_admin_path;
 use std::{future::ready, rc::Rc};
 
 #[derive(Clone)]
@@ -65,9 +66,13 @@ where
     let context = self.context.clone();
 
     Box::pin(async move {
+      let is_installation = is_installation_admin_path(req.path());
+      let has_tenant = TenantContext::from_request_extensions(req.request()).is_some();
       let jwt = read_auth_token(req.request())?;
 
-      if let Some(jwt) = &jwt {
+      if let Some(jwt) = &jwt
+        && !is_installation
+      {
         // Ignore any invalid auth so the site can still be used
         // This means it is be impossible to get any error message for invalid jwt. Need
         // to use `/api/v4/account/validate_auth` for that.
@@ -85,7 +90,11 @@ where
       let mut res = svc.call(req).await?;
 
       // Add cache-control header if none is present
-      if !res.headers().contains_key(CACHE_CONTROL) {
+      if is_installation || !has_tenant {
+        res
+          .headers_mut()
+          .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+      } else if !res.headers().contains_key(CACHE_CONTROL) {
         // If user is authenticated, mark as private. Otherwise cache
         // up to one minute.
         let cache_value = if jwt.is_some() {
@@ -105,7 +114,13 @@ where
 #[cfg(test)]
 mod tests {
 
-  use actix_web::test::TestRequest;
+  use super::SessionMiddleware;
+  use actix_web::{
+    App, HttpResponse,
+    http::header::CACHE_CONTROL,
+    test::{self, TestRequest},
+    web,
+  };
   use lemmy_api_utils::{claims::Claims, context::LemmyContext};
   use lemmy_db_schema::source::{
     instance::Instance,
@@ -145,5 +160,29 @@ mod tests {
     Instance::delete(pool, inserted_instance.id).await?;
 
     Ok(())
+  }
+
+  #[actix_web::test]
+  async fn installation_responses_use_no_store_cache_header() {
+    let context = LemmyContext::init_test_context().await.app_data().clone();
+    let app = test::init_service(App::new().wrap(SessionMiddleware::new(context)).route(
+      "/api/v4/installation/me",
+      web::get().to(|| async { HttpResponse::Ok().finish() }),
+    ))
+    .await;
+    let response = test::call_service(
+      &app,
+      TestRequest::get()
+        .uri("/api/v4/installation/me")
+        .to_request(),
+    )
+    .await;
+    assert_eq!(
+      response
+        .headers()
+        .get(CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok()),
+      Some("no-store")
+    );
   }
 }

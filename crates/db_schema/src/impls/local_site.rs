@@ -137,6 +137,27 @@ impl LocalSite {
       .await
       .with_lemmy_type(LemmyErrorType::NotFound)
   }
+
+  pub async fn has_local_content(
+    pool: &mut DbPool<'_>,
+    local_site_id: LocalSiteId,
+  ) -> LemmyResult<bool> {
+    #[derive(diesel::QueryableByName)]
+    struct ExistsResult {
+      #[diesel(sql_type = diesel::sql_types::Bool)]
+      value: bool,
+    }
+    let conn = &mut get_conn(pool).await?;
+    Ok(
+      diesel::sql_query(
+        "SELECT (EXISTS(SELECT 1 FROM local_user WHERE local_site_id = $1) OR EXISTS(SELECT 1 FROM person WHERE origin_local_site_id = $1) OR EXISTS(SELECT 1 FROM community WHERE origin_local_site_id = $1) OR EXISTS(SELECT 1 FROM post WHERE origin_local_site_id = $1) OR EXISTS(SELECT 1 FROM comment WHERE origin_local_site_id = $1) OR EXISTS(SELECT 1 FROM private_message WHERE origin_local_site_id = $1) OR EXISTS(SELECT 1 FROM multi_community WHERE origin_local_site_id = $1)) AS value",
+      )
+      .bind::<Integer, _>(local_site_id.0)
+      .get_result::<ExistsResult>(conn)
+      .await?
+      .value,
+    )
+  }
 }
 
 #[cfg(test)]
@@ -413,6 +434,35 @@ mod tests {
     Person::delete(pool, inserted_person.id).await?;
     data.delete(pool).await?;
 
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn local_content_check_uses_rows_not_cached_counters() -> LemmyResult<()> {
+    use diesel::{ExpressionMethods, QueryDsl, dsl::update};
+    use diesel_async::RunQueryDsl;
+    use lemmy_db_schema_file::schema::local_site;
+
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = TestData::create(pool).await?;
+    {
+      let conn = &mut get_conn(pool).await?;
+      update(local_site::table.find(data.local_site.id))
+        .set((
+          local_site::local_users.eq(0),
+          local_site::local_posts.eq(0),
+          local_site::local_comments.eq(0),
+          local_site::local_communities.eq(0),
+        ))
+        .execute(conn)
+        .await?;
+    }
+    assert!(LocalSite::has_local_content(pool, data.local_site.id).await?);
+    Person::delete(pool, data.person.id).await?;
+    assert!(!LocalSite::has_local_content(pool, data.local_site.id).await?);
+    data.delete(pool).await?;
     Ok(())
   }
 }

@@ -21,14 +21,24 @@ workspace = true
 default = []
 
 [dependencies]
+chrono = { workspace = true }
 lemmy_api = { workspace = true }
 lemmy_api_crud = { workspace = true }
 lemmy_api_utils = { workspace = true, features = ["full"] }
+lemmy_apub_objects = { workspace = true }
 lemmy_db_schema = { workspace = true, features = ["full"] }
 lemmy_db_schema_file = { workspace = true }
 lemmy_db_views_site = { workspace = true, features = ["full"] }
+lemmy_diesel_utils = { workspace = true }
+lemmy_email = { workspace = true }
 lemmy_utils = { workspace = true }
 lemmy_routes = { workspace = true }
 actix-web = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+serial_test = { workspace = true }

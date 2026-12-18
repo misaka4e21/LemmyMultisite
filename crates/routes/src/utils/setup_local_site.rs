@@ -1,6 +1,7 @@
 use activitypub_federation::http_signatures::generate_actor_keypair;
 use chrono::Utc;
 use diesel::{
+  ExpressionMethods, QueryDsl,
   dsl::{exists, not, select},
   query_builder::AsQuery,
 };
@@ -18,7 +19,7 @@ use lemmy_db_schema::{
   },
   traits::ApubActor,
 };
-use lemmy_db_schema_file::schema::local_site;
+use lemmy_db_schema_file::schema::{local_site, removed_site};
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
@@ -33,21 +34,51 @@ use rand::{RngExt, distr::Alphanumeric};
 use tracing::info;
 use url::Url;
 
-pub async fn setup_local_site(pool: &mut DbPool<'_>, settings: &Settings) -> LemmyResult<SiteView> {
+pub async fn setup_local_site(
+  pool: &mut DbPool<'_>,
+  settings: &Settings,
+) -> LemmyResult<Option<SiteView>> {
   let conn = &mut get_conn(pool).await?;
   // Check to see if local_site exists, without the cache wrapper
   if select(not(exists(local_site::table.as_query())))
     .get_result(conn)
     .await?
   {
+    let Some(hostname) = settings.bootstrap_hostname() else {
+      return Ok(None);
+    };
+    let canonical_hostname = hostname
+      .trim()
+      .trim_end_matches('.')
+      .split(':')
+      .next()
+      .unwrap_or_default()
+      .to_lowercase();
+    let is_removed = select(exists(
+      removed_site::table.filter(removed_site::hostname.eq(canonical_hostname)),
+    ))
+    .get_result::<bool>(conn)
+    .await?;
+    if is_removed {
+      info!("Bootstrap hostname {hostname} was removed; starting without a site.");
+      return Ok(None);
+    }
     info!("No Local Site found, creating it.");
-    return create_local_site(pool, settings).await;
+    return create_local_site(pool, settings).await.map(Some);
   }
 
-  let hostname = settings
-    .bootstrap_hostname()
-    .ok_or_else(|| LemmyErrorType::Unknown("must have hostname".into()))?;
-  SiteView::read_by_hostname(pool, hostname).await
+  let Some(hostname) = settings.bootstrap_hostname() else {
+    return Ok(None);
+  };
+  match SiteView::read_by_hostname(pool, hostname).await {
+    Ok(view) => Ok(Some(view)),
+    Err(_) => {
+      info!(
+        "Bootstrap hostname {hostname} does not match an existing site; starting without a site."
+      );
+      Ok(None)
+    }
+  }
 }
 
 #[cfg(test)]
@@ -60,6 +91,7 @@ mod tests {
     instance::Instance,
     local_site::{LocalSite, LocalSiteInsertForm},
     person::{Person, PersonInsertForm},
+    removed_site::{RemovedSite, RemovedSiteInsertForm},
     site::Site,
   };
   use lemmy_db_schema_file::schema::{person, person_site};
@@ -148,6 +180,58 @@ mod tests {
     }
     Ok(())
   }
+
+  #[tokio::test]
+  #[serial]
+  async fn setup_allows_start_without_sites_when_bootstrap_removed() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let unique = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    Instance::delete_all(pool).await?;
+
+    let hostname = format!("removed-bootstrap-{unique}.example");
+    RemovedSite::create(
+      pool,
+      &RemovedSiteInsertForm {
+        hostname: hostname.clone(),
+        removed_at: Utc::now(),
+      },
+    )
+    .await?;
+    let mut settings = Settings::default();
+    settings.setup = Some(SetupConfig {
+      hostname: hostname.clone(),
+      ..Default::default()
+    });
+    let view = setup_local_site(pool, &settings).await?;
+    assert!(view.is_none());
+    assert!(SiteView::read_by_hostname(pool, &hostname).await.is_err());
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn bootstrap_creation_rejects_removed_hostname() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let unique = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let hostname = format!("removed-create-{unique}.example");
+    RemovedSite::create(
+      pool,
+      &RemovedSiteInsertForm {
+        hostname: hostname.clone(),
+        removed_at: Utc::now(),
+      },
+    )
+    .await?;
+    let mut settings = Settings::default();
+    settings.setup = Some(SetupConfig {
+      hostname: hostname.clone(),
+      ..Default::default()
+    });
+    assert!(create_local_site(pool, &settings).await.is_err());
+    Ok(())
+  }
 }
 
 async fn create_local_site(pool: &mut DbPool<'_>, settings: &Settings) -> LemmyResult<SiteView> {
@@ -158,6 +242,21 @@ async fn create_local_site(pool: &mut DbPool<'_>, settings: &Settings) -> LemmyR
   let hostname = settings
     .bootstrap_hostname()
     .ok_or_else(|| LemmyErrorType::Unknown("must have hostname".into()))?;
+  let canonical_hostname = hostname
+    .trim()
+    .trim_end_matches('.')
+    .split(':')
+    .next()
+    .unwrap_or_default()
+    .to_lowercase();
+  if select(exists(
+    removed_site::table.filter(removed_site::hostname.eq(canonical_hostname)),
+  ))
+  .get_result::<bool>(conn)
+  .await?
+  {
+    return Err(LemmyErrorType::AlreadyExists.into());
+  }
   let mut admin_setup = None;
 
   conn

@@ -2,8 +2,9 @@
 use diesel::{Queryable, Selectable};
 use lemmy_db_schema::source::{
   federation_allowlist::FederationAllowList, federation_blocklist::FederationBlockList,
-  federation_queue_state::FederationQueueState, instance::Instance, local_site::LocalSite,
-  local_site_rate_limit::LocalSiteRateLimit, site::Site,
+  federation_queue_state::FederationQueueState,
+  installation_instance_denylist::InstallationInstanceDenylist, instance::Instance,
+  local_site::LocalSite, local_site_rate_limit::LocalSiteRateLimit, site::Site,
 };
 use lemmy_db_views_comment::CommentView;
 use lemmy_db_views_community::{CommunityView, MultiCommunityView};
@@ -15,6 +16,7 @@ use serde_with::skip_serializing_none;
 pub mod api;
 #[cfg(feature = "full")]
 pub mod impls;
+pub mod installation;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[cfg_attr(feature = "full", derive(Queryable, Selectable))]
@@ -50,6 +52,8 @@ pub struct FederatedInstanceView {
   pub blocked: Option<FederationBlockList>,
   #[cfg_attr(feature = "full", diesel(embed))]
   pub allowed: Option<FederationAllowList>,
+  #[cfg_attr(feature = "full", diesel(embed))]
+  pub installation_denied: Option<InstallationInstanceDenylist>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, Clone)]

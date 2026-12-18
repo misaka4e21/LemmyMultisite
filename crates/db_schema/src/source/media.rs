@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 #[cfg(feature = "full")]
-use lemmy_db_schema_file::schema::{media_object, media_reference};
+use lemmy_db_schema_file::schema::{media_deletion_queue, media_object, media_reference};
 use lemmy_db_schema_file::{
   PersonId,
   newtypes::{LocalSiteId, PostId},
@@ -71,4 +71,20 @@ pub struct MediaReferenceInsertForm {
   pub owner_person_id: Option<PersonId>,
   pub post_id: Option<PostId>,
   pub purpose: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[cfg_attr(
+  feature = "full",
+  derive(diesel::Queryable, diesel::Selectable, diesel::Identifiable)
+)]
+#[cfg_attr(feature = "full", diesel(table_name = media_deletion_queue))]
+#[cfg_attr(feature = "full", diesel(primary_key(media_id)))]
+#[cfg_attr(feature = "full", diesel(check_for_backend(diesel::pg::Pg)))]
+pub struct MediaDeletionQueueRow {
+  pub media_id: i64,
+  pub queued_at: DateTime<Utc>,
+  pub attempts: i32,
+  pub last_attempt_at: Option<DateTime<Utc>>,
+  pub last_error: Option<String>,
 }

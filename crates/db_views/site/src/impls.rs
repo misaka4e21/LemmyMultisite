@@ -3,8 +3,8 @@ use crate::{
   api::{GetFederatedInstances, GetFederatedInstancesKind, UserSettingsBackup},
 };
 use diesel::{
-  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, OptionalExtension, PgTextExpressionMethods,
-  QueryDsl, SelectableHelper, dsl::count_star,
+  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods,
+  OptionalExtension, PgTextExpressionMethods, QueryDsl, SelectableHelper, dsl::count_star,
 };
 use diesel_async::RunQueryDsl;
 use i_love_jesus::SortDirection;
@@ -24,8 +24,8 @@ use lemmy_db_schema_file::{
   InstanceId,
   newtypes::LocalSiteId,
   schema::{
-    federation_allowlist, federation_blocklist, federation_queue_state, instance, local_site,
-    local_site_rate_limit, site,
+    federation_allowlist, federation_blocklist, federation_queue_state,
+    installation_instance_denylist, instance, local_site, local_site_rate_limit, site,
   },
 };
 use lemmy_db_views_local_user::LocalUserView;
@@ -33,7 +33,7 @@ use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
   pagination::{CursorData, PagedResponse, PaginationCursorConversion, paginate_response},
   traits::Crud,
-  utils::{functions::lower, fuzzy_search},
+  utils::{functions::lower, fuzzy_search, now},
 };
 use lemmy_utils::{
   CACHE_DURATION_LONG, cache_duration,
@@ -115,6 +115,21 @@ impl SiteView {
       .map_err(Into::into)
   }
 
+  pub async fn read_all_enabled(pool: &mut DbPool<'_>) -> LemmyResult<Vec<Self>> {
+    let conn = &mut get_conn(pool).await?;
+    site::table
+      .inner_join(local_site::table)
+      .inner_join(instance::table)
+      .inner_join(
+        local_site_rate_limit::table.on(local_site::id.eq(local_site_rate_limit::local_site_id)),
+      )
+      .filter(local_site::disabled.eq(false))
+      .select(Self::as_select())
+      .load(conn)
+      .await
+      .map_err(Into::into)
+  }
+
   /// A special site bot user, solely made for following non-local communities for
   /// multi-communities.
   pub async fn read_system_account(
@@ -166,6 +181,8 @@ pub async fn user_backup_list_to_user_settings_backup(
 impl FederatedInstanceView {
   #[diesel::dsl::auto_type(no_type_alias)]
   fn joins(local_site_id: LocalSiteId) -> _ {
+    let current_time: diesel::dsl::AsExprOf<diesel::dsl::now, diesel::sql_types::Timestamptz> =
+      now();
     instance::table
       // omit instance representing the local site
       .left_join(site::table.left_join(local_site::table))
@@ -191,12 +208,24 @@ impl FederatedInstanceView {
             .and(federation_queue_state::local_site_id.eq(local_site_id)),
         ),
       )
+      .left_join(
+        installation_instance_denylist::table.on(
+          installation_instance_denylist::domain
+            .eq(lower(instance::domain))
+            .and(
+              installation_instance_denylist::expires_at
+                .is_null()
+                .or(installation_instance_denylist::expires_at.gt(current_time.nullable())),
+            ),
+        ),
+      )
   }
 
   pub async fn count(pool: &mut DbPool<'_>, local_site_id: LocalSiteId) -> LemmyResult<i32> {
     let conn = &mut get_conn(pool).await?;
     let count = Self::joins(local_site_id)
       .filter(federation_blocklist::instance_id.is_null())
+      .filter(installation_instance_denylist::id.is_null())
       .select(count_star())
       .first::<i64>(conn)
       .await?;
@@ -220,15 +249,17 @@ impl FederatedInstanceView {
 
     query = match data.kind {
       GetFederatedInstancesKind::All => query,
-      GetFederatedInstancesKind::Linked => {
-        query.filter(federation_blocklist::instance_id.is_null())
-      }
+      GetFederatedInstancesKind::Linked => query
+        .filter(federation_blocklist::instance_id.is_null())
+        .filter(installation_instance_denylist::id.is_null()),
       GetFederatedInstancesKind::Allowed => {
         query.filter(federation_allowlist::instance_id.is_not_null())
       }
-      GetFederatedInstancesKind::Blocked => {
-        query.filter(federation_blocklist::instance_id.is_not_null())
-      }
+      GetFederatedInstancesKind::Blocked => query.filter(
+        federation_blocklist::instance_id
+          .is_not_null()
+          .or(installation_instance_denylist::id.is_not_null()),
+      ),
     };
 
     let mut pq = Self::paginate(query, &data.page_cursor, SortDirection::Desc, pool).await?;
@@ -280,7 +311,7 @@ impl PaginationCursorConversion for FederatedInstanceView {
 #[expect(clippy::indexing_slicing)]
 mod tests {
   use crate::{
-    FederatedInstanceView,
+    FederatedInstanceView, SiteView,
     api::{GetFederatedInstances, GetFederatedInstancesKind},
   };
   use lemmy_db_schema::{
@@ -288,6 +319,9 @@ mod tests {
     source::{
       federation_allowlist::{FederationAllowList, FederationAllowListForm},
       federation_queue_state::FederationQueueState,
+      installation_instance_denylist::{
+        InstallationInstanceDenylist, InstallationInstanceDenylistInsertForm,
+      },
       instance::Instance,
       local_site::{LocalSite, LocalSiteInsertForm},
       person::{Person, PersonInsertForm},
@@ -365,7 +399,114 @@ mod tests {
     assert!(list1.allowed.is_none());
     assert!(list1.blocked.is_none());
 
+    let denied = InstallationInstanceDenylist::create(
+      pool,
+      &InstallationInstanceDenylistInsertForm {
+        domain: instance1.domain.clone(),
+        reason: "test".to_string(),
+        expires_at: None,
+        created_by: None,
+      },
+    )
+    .await?;
+    let all = FederatedInstanceView::list(
+      pool,
+      GetFederatedInstances {
+        domain_filter: None,
+        kind: GetFederatedInstancesKind::All,
+        page_cursor: None,
+        limit: None,
+      },
+      local_site_id,
+    )
+    .await?;
+    assert!(
+      all
+        .iter()
+        .any(|view| view.instance.id == instance1.id && view.installation_denied.is_some())
+    );
+    let linked = FederatedInstanceView::list(
+      pool,
+      GetFederatedInstances {
+        domain_filter: None,
+        kind: GetFederatedInstancesKind::Linked,
+        page_cursor: None,
+        limit: None,
+      },
+      local_site_id,
+    )
+    .await?;
+    assert_eq!(1, linked.items.len());
+    assert!(linked.iter().all(|view| view.instance.id != instance1.id));
+    let blocked = FederatedInstanceView::list(
+      pool,
+      GetFederatedInstances {
+        domain_filter: None,
+        kind: GetFederatedInstancesKind::Blocked,
+        page_cursor: None,
+        limit: None,
+      },
+      local_site_id,
+    )
+    .await?;
+    assert!(
+      blocked
+        .iter()
+        .any(|view| view.instance.id == instance1.id && view.installation_denied.is_some())
+    );
+    InstallationInstanceDenylist::delete(pool, denied.id).await?;
+
     Instance::delete_all(pool).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn enabled_site_reader_skips_disabled_sites() -> LemmyResult<()> {
+    use diesel::{ExpressionMethods, QueryDsl, dsl::update};
+    use diesel_async::RunQueryDsl;
+    use lemmy_db_schema::test_data::TestData;
+    use lemmy_db_schema_file::schema::local_site;
+    use lemmy_diesel_utils::connection::get_conn;
+
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = TestData::create(pool).await?;
+    {
+      let conn = &mut get_conn(pool).await?;
+      update(local_site::table.find(data.local_site.id))
+        .set(local_site::disabled.eq(true))
+        .execute(conn)
+        .await?;
+    }
+    SiteView::invalidate(data.local_site.id).await;
+    assert!(
+      SiteView::read_all(pool)
+        .await?
+        .iter()
+        .any(|site| site.local_site.id == data.local_site.id)
+    );
+    assert!(
+      !SiteView::read_all_enabled(pool)
+        .await?
+        .iter()
+        .any(|site| site.local_site.id == data.local_site.id)
+    );
+
+    {
+      let conn = &mut get_conn(pool).await?;
+      update(local_site::table.find(data.local_site.id))
+        .set(local_site::disabled.eq(false))
+        .execute(conn)
+        .await?;
+    }
+    assert!(
+      SiteView::read_all_enabled(pool)
+        .await?
+        .iter()
+        .any(|site| site.local_site.id == data.local_site.id)
+    );
+    data.delete(pool).await?;
     Ok(())
   }
 }

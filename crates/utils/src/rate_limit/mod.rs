@@ -22,6 +22,8 @@ pub enum ActionType {
   Search,
   ImportUserSettings,
   ResendVerificationEmail,
+  InstallationMessage,
+  InstallationLogin,
 }
 
 #[derive(PartialEq, Debug, Copy, Clone)]
@@ -36,10 +38,36 @@ pub struct RateLimit {
 }
 
 impl RateLimit {
-  pub fn new(configs: EnumMap<ActionType, BucketConfig>) -> Self {
-    Self {
-      backend: LemmyBackend::new(configs, true),
+  pub fn default_config() -> EnumMap<ActionType, BucketConfig> {
+    enum_map! {
+      ActionType::Message => BucketConfig { max_requests: 180, interval: 60 },
+      ActionType::Post => BucketConfig { max_requests: 6, interval: 600 },
+      ActionType::Register => BucketConfig { max_requests: 3, interval: 3600 },
+      ActionType::Image => BucketConfig { max_requests: 6, interval: 3600 },
+      ActionType::Comment => BucketConfig { max_requests: 6, interval: 600 },
+      ActionType::Search => BucketConfig { max_requests: 60, interval: 600 },
+      ActionType::ImportUserSettings => BucketConfig { max_requests: 3, interval: 24 * 60 * 60 },
+      ActionType::ResendVerificationEmail => BucketConfig { max_requests: 10, interval: 3600 },
+      ActionType::InstallationMessage => BucketConfig { max_requests: 120, interval: 60 },
+      ActionType::InstallationLogin => BucketConfig { max_requests: 10, interval: 900 },
     }
+  }
+
+  pub fn new(configs: EnumMap<ActionType, BucketConfig>) -> Self {
+    let mut installation_configs = configs;
+    installation_configs[ActionType::InstallationMessage] = BucketConfig {
+      max_requests: 120,
+      interval: 60,
+    };
+    installation_configs[ActionType::InstallationLogin] = BucketConfig {
+      max_requests: 10,
+      interval: 900,
+    };
+    let rate_limit = Self {
+      backend: LemmyBackend::new(configs, true),
+    };
+    rate_limit.set_config_for_site(LocalSiteId(0), installation_configs);
+    rate_limit
   }
 
   pub fn with_debug_config() -> Self {
@@ -75,6 +103,14 @@ impl RateLimit {
       ActionType::ResendVerificationEmail => BucketConfig {
         max_requests: 10,
         interval: 3600,
+      },
+      ActionType::InstallationMessage => BucketConfig {
+        max_requests: 120,
+        interval: 60,
+      },
+      ActionType::InstallationLogin => BucketConfig {
+        max_requests: 10,
+        interval: 900,
       },
     })
   }
@@ -163,6 +199,13 @@ impl RateLimit {
   {
     self.build_rate_limiter(ActionType::ImportUserSettings)
   }
+
+  pub fn installation_login(
+    &self,
+  ) -> RateLimiter<LemmyBackend, SimpleOutput, impl Fn(&ServiceRequest) -> LemmyInputFuture + 'static>
+  {
+    self.build_rate_limiter(ActionType::InstallationLogin)
+  }
 }
 
 fn new_input(action_type: ActionType) -> impl Fn(&ServiceRequest) -> LemmyInputFuture + 'static {
@@ -170,13 +213,55 @@ fn new_input(action_type: ActionType) -> impl Fn(&ServiceRequest) -> LemmyInputF
     ready({
       let info = req.connection_info();
       let key = raw_ip_key(info.realip_remote_addr());
-      let local_site_id = req
-        .extensions()
-        .get::<LocalSiteId>()
-        .copied()
-        .unwrap_or(LocalSiteId(1));
+      let (local_site_id, action_type) =
+        if crate::installation::is_installation_admin_path(req.path()) {
+          let action_type = match action_type {
+            ActionType::Message => ActionType::InstallationMessage,
+            other => other,
+          };
+          (LocalSiteId(0), action_type)
+        } else {
+          (
+            req
+              .extensions()
+              .get::<LocalSiteId>()
+              .copied()
+              .unwrap_or(LocalSiteId(1)),
+            action_type,
+          )
+        };
 
       Ok(LemmyInput(key, local_site_id, action_type))
     })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use actix_web::{HttpMessage, test::TestRequest};
+
+  #[actix_web::test]
+  async fn installation_paths_use_reserved_rate_limit_scope() -> Result<(), actix_web::Error> {
+    let req = TestRequest::default()
+      .uri("/api/v4/installation/login")
+      .to_srv_request();
+    let input = new_input(ActionType::Message)(&req).await?;
+    assert_eq!(input.1, LocalSiteId(0));
+    assert_eq!(input.2, ActionType::InstallationMessage);
+
+    let req = TestRequest::default()
+      .uri("/api/v4/installation/login")
+      .to_srv_request();
+    let input = new_input(ActionType::InstallationLogin)(&req).await?;
+    assert_eq!(input.1, LocalSiteId(0));
+    assert_eq!(input.2, ActionType::InstallationLogin);
+
+    let req = TestRequest::default().uri("/api/v4/site").to_srv_request();
+    req.extensions_mut().insert(LocalSiteId(7));
+    let input = new_input(ActionType::Message)(&req).await?;
+    assert_eq!(input.1, LocalSiteId(7));
+    assert_eq!(input.2, ActionType::Message);
+    Ok(())
   }
 }

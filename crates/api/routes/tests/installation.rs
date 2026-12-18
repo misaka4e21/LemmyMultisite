@@ -1,0 +1,579 @@
+#![expect(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use actix_web::web::{Data, Json, Path, Query};
+use actix_web::{App, test};
+use chrono::{Duration, Utc};
+use lemmy_api_routes::installation::*;
+use lemmy_api_utils::{context::LemmyContext, installation_admin::InstallationAdminAuth};
+use lemmy_db_schema::source::{
+  installation_admin::InstallationAdmin,
+  installation_admin_session::{InstallationAdminSession, InstallationAdminSessionInsertForm},
+  installation_setting::{InstallationSetting, SETTING_SMTP_CONNECTION},
+  media::{MediaDeletionQueueRow, MediaObject, MediaObjectInsertForm},
+};
+use lemmy_db_views_site::installation::*;
+use lemmy_diesel_utils::sensitive::SensitiveString;
+use lemmy_routes::middleware::tenant::TenantMiddleware;
+use lemmy_utils::error::LemmyResult;
+use lemmy_utils::rate_limit::RateLimit;
+use serial_test::serial;
+use uuid::Uuid;
+
+async fn setup() -> LemmyResult<(
+  Data<LemmyContext>,
+  InstallationAdmin,
+  InstallationAdminAuth,
+  String,
+)> {
+  let context = LemmyContext::init_test_context().await;
+  let context = Data::new(context.app_data().clone());
+  let suffix = Uuid::new_v4().simple().to_string();
+  let username = format!("install_admin_{suffix}");
+  let admin = InstallationAdmin::create(&mut context.pool(), &username, "valid-password").await?;
+  let jti = Uuid::new_v4().to_string();
+  InstallationAdminSession::create(
+    &mut context.pool(),
+    &InstallationAdminSessionInsertForm {
+      admin_id: admin.id,
+      jti: jti.clone(),
+      expires_at: Utc::now() + Duration::hours(1),
+      ip: None,
+      user_agent: None,
+    },
+  )
+  .await?;
+  let auth = InstallationAdminAuth {
+    id: admin.id,
+    username: admin.username.clone(),
+    jti,
+  };
+  Ok((context, admin, auth, suffix))
+}
+
+#[tokio::test]
+#[serial]
+async fn installation_admin_accounts_and_sessions() -> LemmyResult<()> {
+  let (context, admin, auth, _suffix) = setup().await?;
+
+  let me = installation_me(auth.clone(), context.clone()).await?.0;
+  assert_eq!(me.id, admin.id);
+
+  let second_name = format!("install_second_{}", Uuid::new_v4().simple());
+  let created = installation_create_admin(
+    Json(InstallationAdminCreate {
+      username: second_name.clone(),
+      password: SensitiveString::from("second-valid-password"),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert_eq!(created.username, second_name);
+  let listed = installation_list_admins(auth.clone(), context.clone())
+    .await?
+    .0;
+  assert!(listed.iter().any(|item| item.id == created.id));
+
+  installation_delete_admin(Path::from(created.id), auth.clone(), context.clone()).await?;
+  assert!(
+    installation_delete_admin(Path::from(admin.id), auth.clone(), context.clone())
+      .await
+      .is_err()
+  );
+
+  installation_logout(auth.clone(), context.clone()).await?;
+  assert!(
+    InstallationAdminSession::read_active(&mut context.pool(), &auth.jti)
+      .await?
+      .is_none()
+  );
+
+  let jti = Uuid::new_v4().to_string();
+  InstallationAdminSession::create(
+    &mut context.pool(),
+    &InstallationAdminSessionInsertForm {
+      admin_id: admin.id,
+      jti: jti.clone(),
+      expires_at: Utc::now() + Duration::hours(1),
+      ip: None,
+      user_agent: None,
+    },
+  )
+  .await?;
+  let auth = InstallationAdminAuth {
+    id: admin.id,
+    username: admin.username.clone(),
+    jti: jti.clone(),
+  };
+
+  assert!(
+    installation_change_password(
+      Json(InstallationAdminPasswordChange {
+        current_password: SensitiveString::from("wrong-password"),
+        new_password: SensitiveString::from("new-valid-password"),
+        new_password_verify: SensitiveString::from("new-valid-password"),
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    installation_change_password(
+      Json(InstallationAdminPasswordChange {
+        current_password: SensitiveString::from("valid-password"),
+        new_password: SensitiveString::from("short"),
+        new_password_verify: SensitiveString::from("short"),
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+  installation_change_password(
+    Json(InstallationAdminPasswordChange {
+      current_password: SensitiveString::from("valid-password"),
+      new_password: SensitiveString::from("new-valid-password"),
+      new_password_verify: SensitiveString::from("new-valid-password"),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?;
+  assert!(
+    InstallationAdminSession::read_active(&mut context.pool(), &jti)
+      .await?
+      .is_none()
+  );
+
+  let audit = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(
+    audit
+      .items
+      .iter()
+      .any(|entry| entry.action == "admin.password_change")
+  );
+
+  InstallationAdmin::delete(&mut context.pool(), admin.id).await?;
+  Ok(())
+}
+
+#[tokio::test]
+#[serial]
+async fn installation_sites_settings_and_denylist() -> LemmyResult<()> {
+  let (context, admin, auth, suffix) = setup().await?;
+  let hostname = format!("site-{suffix}.example");
+  let created = installation_create_site(
+    Json(InstallationCreateSite {
+      hostname: hostname.clone(),
+      site_name: "Site Test".to_string(),
+      admin_username: "site_admin".to_string(),
+      admin_password: SensitiveString::from("site-valid-password"),
+      admin_email: None,
+      smtp_connection: Some(SensitiveString::from(
+        "smtps://user:secret@mail.example:465",
+      )),
+      smtp_from_address: Some("noreply@mail.example".to_string()),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert_eq!(created.hostname, hostname);
+  assert_eq!(created.status, InstallationSiteStatus::Active);
+  assert!(created.smtp_configured);
+  let serialized = serde_json::to_string(&created).unwrap();
+  assert!(!serialized.contains("smtp_connection"));
+  assert!(!serialized.contains("user:secret"));
+  let site_id = created.id.0;
+  let public_site_view =
+    lemmy_db_views_site::SiteView::read_by_id(&mut context.pool(), created.id).await?;
+  let public_serialized = serde_json::to_string(&public_site_view).unwrap();
+  assert!(!public_serialized.contains("smtp_connection"));
+  assert!(!public_serialized.contains("user:secret"));
+
+  let listed = installation_list_sites(auth.clone(), context.clone())
+    .await?
+    .0;
+  assert!(listed.iter().any(|site| site.id == created.id));
+  let detail = installation_get_site(Path::from(site_id), auth.clone(), context.clone())
+    .await?
+    .0;
+  assert_eq!(detail.hostname, hostname);
+
+  let settings = installation_get_settings(auth.clone(), context.clone())
+    .await?
+    .0;
+  assert!(
+    settings
+      .site_email_overrides
+      .iter()
+      .any(|site| site.hostname == hostname && site.smtp_connection_configured)
+  );
+  let updated = installation_update_email_settings(
+    Json(InstallationEmailSettingsUpdate {
+      smtp_connection: Some(Some(SensitiveString::from(
+        "smtps://install:secret@mail.example:465",
+      ))),
+      smtp_from_address: Some(Some("noreply@install.example".to_string())),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(updated.email.smtp_connection_configured);
+  assert_eq!(
+    updated.email.smtp_connection_source,
+    InstallationSettingSource::Database
+  );
+  let serialized = serde_json::to_string(&updated).unwrap();
+  assert!(!serialized.contains("install:secret"));
+  let audit_before_noop = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0
+  .items
+  .iter()
+  .filter(|entry| entry.action == "settings.email_update")
+  .count();
+  installation_update_email_settings(
+    Json(InstallationEmailSettingsUpdate {
+      smtp_connection: Some(Some(SensitiveString::from(
+        "smtps://install:secret@mail.example:465",
+      ))),
+      smtp_from_address: Some(Some("noreply@install.example".to_string())),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?;
+  let audit_after_noop = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0
+  .items
+  .iter()
+  .filter(|entry| entry.action == "settings.email_update")
+  .count();
+  assert_eq!(audit_before_noop, audit_after_noop);
+  assert!(
+    installation_update_email_settings(
+      Json(InstallationEmailSettingsUpdate {
+        smtp_connection: Some(Some(SensitiveString::from("not-a-url"))),
+        smtp_from_address: None,
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+  let cleared = installation_update_email_settings(
+    Json(InstallationEmailSettingsUpdate {
+      smtp_connection: Some(None),
+      smtp_from_address: Some(None),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(!cleared.email.smtp_connection_configured);
+  assert!(
+    InstallationSetting::get_value(&mut context.pool(), SETTING_SMTP_CONNECTION)
+      .await?
+      .is_none()
+  );
+
+  let evil_domain = format!("evil-{suffix}.example");
+  assert!(
+    installation_create_denylist(
+      Json(InstallationDenylistCreate {
+        domain: hostname.clone(),
+        reason: "local site".to_string(),
+        expires_at: None,
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+  let denial = installation_create_denylist(
+    Json(InstallationDenylistCreate {
+      domain: evil_domain.clone(),
+      reason: "spam".to_string(),
+      expires_at: None,
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert_eq!(denial.domain, evil_domain);
+  let denylist = installation_list_denylist(auth.clone(), context.clone())
+    .await?
+    .0;
+  assert!(denylist.iter().any(|entry| entry.id == denial.id));
+  installation_delete_denylist(Path::from(denial.id), auth.clone(), context.clone()).await?;
+
+  let disabled = installation_disable_site(Path::from(site_id), auth.clone(), context.clone())
+    .await?
+    .0;
+  assert_eq!(disabled.status, InstallationSiteStatus::Disabled);
+  let disabled_again =
+    installation_disable_site(Path::from(site_id), auth.clone(), context.clone())
+      .await?
+      .0;
+  assert_eq!(disabled_again.status, InstallationSiteStatus::Disabled);
+  let enabled = installation_enable_site(Path::from(site_id), auth.clone(), context.clone())
+    .await?
+    .0;
+  assert_eq!(enabled.status, InstallationSiteStatus::Active);
+
+  installation_remove_site(Path::from(site_id), auth.clone(), context.clone()).await?;
+  assert!(
+    installation_get_site(Path::from(site_id), auth.clone(), context.clone())
+      .await
+      .is_err()
+  );
+  let removed = installation_list_removed_sites(auth.clone(), context.clone())
+    .await?
+    .0;
+  assert!(removed.iter().any(|site| site.hostname == hostname));
+  assert!(
+    installation_create_site(
+      Json(InstallationCreateSite {
+        hostname: hostname.clone(),
+        site_name: "Reused".to_string(),
+        admin_username: "reused_admin".to_string(),
+        admin_password: SensitiveString::from("site-valid-password"),
+        admin_email: None,
+        smtp_connection: None,
+        smtp_from_address: None,
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+
+  let audit = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(
+    audit
+      .items
+      .iter()
+      .any(|entry| entry.action == "site.create")
+  );
+  assert!(
+    audit
+      .items
+      .iter()
+      .any(|entry| entry.action == "settings.email_update")
+  );
+  assert!(
+    audit
+      .items
+      .iter()
+      .any(|entry| entry.action == "denylist.create")
+  );
+  let serialized = serde_json::to_string(&audit).unwrap();
+  assert!(!serialized.contains("user:secret"));
+  assert!(!serialized.contains("install:secret"));
+
+  InstallationAdmin::delete(&mut context.pool(), admin.id).await?;
+  Ok(())
+}
+
+#[tokio::test]
+#[serial]
+async fn installation_media_queue_lists_and_retries() -> LemmyResult<()> {
+  let (context, admin, auth, suffix) = setup().await?;
+  let form = MediaObjectInsertForm {
+    content_hash: format!("queue-content-{suffix}"),
+    canonical_pictrs_alias: format!("queue_alias_{suffix}"),
+    size_bytes: 12,
+    width: 2,
+    height: 3,
+    content_type: "image/png".to_string(),
+    blurhash: None,
+  };
+  let (media, _) = MediaObject::create_or_read(&mut context.pool(), &form).await?;
+  MediaDeletionQueueRow::enqueue(&mut context.pool(), media.id).await?;
+
+  let list = installation_list_media_deletion_queue(
+    Query(InstallationMediaDeletionParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(
+    list
+      .items
+      .iter()
+      .any(|entry| entry.media_id == media.id && entry.attempts == 0)
+  );
+
+  let retry = installation_retry_media_deletion_queue(
+    Json(InstallationMediaRetryRequest {
+      media_ids: Some(vec![media.id]),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert_eq!(retry.attempted, 1);
+  assert_eq!(retry.deleted + retry.failed, 1);
+  if retry.failed == 1 {
+    let queue_row = MediaDeletionQueueRow::read(&mut context.pool(), media.id)
+      .await?
+      .ok_or(lemmy_utils::error::LemmyErrorType::NotFound)?;
+    assert_eq!(queue_row.attempts, 1);
+    assert!(queue_row.last_error.is_some());
+  }
+
+  let audit = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(
+    audit
+      .items
+      .iter()
+      .any(|entry| entry.action == "media.retry")
+  );
+
+  if MediaObject::read(&mut context.pool(), media.id)
+    .await?
+    .is_some()
+  {
+    MediaDeletionQueueRow::enqueue(&mut context.pool(), media.id).await?;
+    MediaObject::delete_queued_by_alias(&mut context.pool(), &media.canonical_pictrs_alias).await?;
+  }
+  InstallationAdmin::delete(&mut context.pool(), admin.id).await?;
+  Ok(())
+}
+
+#[tokio::test]
+#[serial]
+async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
+  let context = LemmyContext::init_test_context().await;
+  let base_context = context.app_data().clone();
+  let context = Data::new(base_context.clone());
+  let suffix = Uuid::new_v4().simple().to_string();
+  let username = format!("http_admin_{suffix}");
+  let admin = InstallationAdmin::create(&mut context.pool(), &username, "valid-password").await?;
+  let rate_limit = RateLimit::new(RateLimit::default_config());
+  let app = test::init_service(
+    App::new()
+      .app_data(context.clone())
+      .wrap(TenantMiddleware::new(base_context))
+      .configure(|cfg| lemmy_api_routes::config(cfg, &rate_limit)),
+  )
+  .await;
+
+  let login_response = test::call_service(
+    &app,
+    test::TestRequest::post()
+      .uri("/api/v4/installation/login")
+      .set_json(serde_json::json!({
+        "username": username,
+        "password": "valid-password"
+      }))
+      .to_request(),
+  )
+  .await;
+  assert!(login_response.status().is_success());
+  let login_body: serde_json::Value = test::read_body_json(login_response).await;
+  let token = login_body["jwt"]
+    .as_str()
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotLoggedIn)?
+    .to_string();
+
+  let unauthorized = test::call_service(
+    &app,
+    test::TestRequest::get()
+      .uri("/api/v4/installation/sites")
+      .to_request(),
+  )
+  .await;
+  assert_eq!(
+    unauthorized.status(),
+    actix_web::http::StatusCode::UNAUTHORIZED
+  );
+
+  let list_response = test::call_service(
+    &app,
+    test::TestRequest::get()
+      .uri("/api/v4/installation/sites")
+      .insert_header(("Authorization", format!("Bearer {token}")))
+      .to_request(),
+  )
+  .await;
+  assert!(list_response.status().is_success());
+
+  let hostname = format!("http-{suffix}.example");
+  let create_response = test::call_service(
+    &app,
+    test::TestRequest::post()
+      .uri("/api/v4/installation/sites")
+      .insert_header(("Authorization", format!("Bearer {token}")))
+      .set_json(serde_json::json!({
+        "hostname": hostname,
+        "site_name": "HTTP Site",
+        "admin_username": "site_admin",
+        "admin_password": "site-valid-password"
+      }))
+      .to_request(),
+  )
+  .await;
+  assert!(create_response.status().is_success());
+  let created: serde_json::Value = test::read_body_json(create_response).await;
+  assert_eq!(created["hostname"], hostname);
+  let site_id = created["id"]
+    .as_i64()
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotFound)?;
+
+  let remove_uri = format!("/api/v4/installation/sites/{site_id}");
+  let remove_response = test::call_service(
+    &app,
+    test::TestRequest::delete()
+      .uri(&remove_uri)
+      .insert_header(("Authorization", format!("Bearer {token}")))
+      .to_request(),
+  )
+  .await;
+  assert!(remove_response.status().is_success());
+
+  InstallationAdmin::delete(&mut context.pool(), admin.id).await?;
+  Ok(())
+}

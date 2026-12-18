@@ -7,8 +7,9 @@ use actix_web::{
 use clap::{Parser, Subcommand};
 use lemmy_api::sitemap::get_sitemap;
 use lemmy_api_utils::{
-  context::LemmyContext, plugins::LemmyPlugins, request::client_builder,
-  send_activity::ActivityChannel, utils::local_site_rate_limit_to_rate_limit_config,
+  context::LemmyContext, federation_config::FederationConfigProvider, plugins::LemmyPlugins,
+  request::client_builder, send_activity::ActivityChannel,
+  utils::local_site_rate_limit_to_rate_limit_config,
 };
 use lemmy_apub::collections::fetch_community_collections;
 use lemmy_apub_activities::handle_outgoing_activities;
@@ -43,7 +44,7 @@ use lemmy_utils::{
 use reqwest_middleware::ClientBuilder;
 use reqwest_tracing::TracingMiddleware;
 use serde_json::json;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::signal::unix::SignalKind;
 use tracing_actix_web::{DefaultRootSpanBuilder, TracingLogger};
 
@@ -186,9 +187,9 @@ pub async fn start_lemmy_server(args: CmdArgs) -> LemmyResult<()> {
   ) {
     InstallationAdmin::bootstrap(&mut (&pool).into(), &username, &password).await?;
   }
-  let federation_enabled = site_view.local_site.federation_enabled;
-
-  if federation_enabled {
+  if let Some(site_view) = &site_view
+    && site_view.local_site.federation_enabled
+  {
     println!(
       "Federation enabled, host is {}",
       site_view.local_site.hostname
@@ -196,8 +197,10 @@ pub async fn start_lemmy_server(args: CmdArgs) -> LemmyResult<()> {
   }
 
   // Set up the rate limiter
-  let rate_limit_config =
-    local_site_rate_limit_to_rate_limit_config(&site_view.local_site_rate_limit);
+  let rate_limit_config = match &site_view {
+    Some(site_view) => local_site_rate_limit_to_rate_limit_config(&site_view.local_site_rate_limit),
+    None => RateLimit::default_config(),
+  };
   let rate_limit_cell = RateLimit::new(rate_limit_config);
 
   println!(
@@ -211,13 +214,26 @@ pub async fn start_lemmy_server(args: CmdArgs) -> LemmyResult<()> {
   let pictrs_client = ClientBuilder::new(client_builder(&SETTINGS).no_proxy().build()?)
     .with(TracingMiddleware::default())
     .build();
-  let context = LemmyContext::create(
+  let base_context = LemmyContext::create(
     pool.clone(),
     client.clone(),
     pictrs_client,
     secret.clone(),
     rate_limit_cell,
   );
+  let federation_change_notifier = Arc::new(tokio::sync::Notify::new());
+  let federation_configs: Arc<dyn FederationConfigProvider> =
+    Arc::new(federation::FederationConfigService::new_with_notifier(
+      base_context.clone(),
+      None,
+      federation_change_notifier.clone(),
+    ));
+  let context = base_context.with_federation_configs(federation_configs);
+  if let Err(error) =
+    lemmy_email::installation_settings::init_installation_email_cache(pool.clone()).await
+  {
+    tracing::warn!("Failed to load installation email settings: {error}");
+  }
 
   for site in SiteView::read_all(&mut context.pool()).await? {
     let config = local_site_rate_limit_to_rate_limit_config(&site.local_site_rate_limit);
@@ -230,18 +246,13 @@ pub async fn start_lemmy_server(args: CmdArgs) -> LemmyResult<()> {
     serve_prometheus(prometheus, context.clone())?;
   }
 
-  let federation_configs = federation::build_federation_configs(&context, None).await?;
-  let federation_config = federation_configs
-    .values()
-    .next()
-    .cloned()
-    .ok_or(LemmyErrorType::LocalSiteNotSetup)?;
-
   FETCH_COMMUNITY_COLLECTIONS
     .set(fetch_community_collections)
     .map_err(|_e| LemmyErrorType::Unknown("couldnt set function pointer".into()))?;
 
-  let request_data = federation_config.to_request_data();
+  let request_data = federation::build_background_config(&context)
+    .await?
+    .to_request_data();
   let outgoing_activities_task =
     tokio::task::spawn(handle_outgoing_activities(request_data.clone()));
 
@@ -255,34 +266,31 @@ pub async fn start_lemmy_server(args: CmdArgs) -> LemmyResult<()> {
       startup_server_handle.stop(true).await;
     }
 
-    Some(create_http_server(
-      context.clone(),
-      federation_configs.clone(),
-      SETTINGS.clone(),
-      site_view.clone(),
-    )?)
+    Some(create_http_server(context.clone(), SETTINGS.clone())?)
   } else {
     None
   };
 
-  // This FederationConfig instance is exclusively used to send activities, so we can safely
-  // increase the timeout without affecting timeouts for resolving objects anywhere.
-  let federation_sender_configs = if !args.disable_activity_sending {
-    Some(federation::build_federation_configs(&context, Some(ACTIVITY_SENDING_TIMEOUT)).await?)
-  } else {
-    None
-  };
-  let federate = federation_sender_configs.and_then(|configs| {
-    let first = configs.values().next().cloned()?;
-    Some(SendManager::run(
+  // This provider is exclusively used to send activities, so we can safely increase the timeout
+  // without affecting timeouts for resolving objects anywhere.
+  let federation_sender_configs: Option<Arc<dyn FederationConfigProvider>> =
+    (!args.disable_activity_sending).then(|| {
+      Arc::new(federation::FederationConfigService::new_with_notifier(
+        context.clone(),
+        Some(ACTIVITY_SENDING_TIMEOUT),
+        federation_change_notifier.clone(),
+      )) as Arc<dyn FederationConfigProvider>
+    });
+  let federate = federation_sender_configs.map(|configs| {
+    SendManager::run(
       Opts {
         process_index: args.federate_process_index,
         process_count: args.federate_process_count,
       },
-      first,
+      context.clone(),
       configs,
       SETTINGS.federation.clone(),
-    ))
+    )
   });
   tokio::spawn(lemmy_apub::internal::run_internal_delivery_loop(
     context.clone(),
@@ -334,15 +342,14 @@ fn create_startup_server() -> LemmyResult<ServerHandle> {
   Ok(startup_server_handle)
 }
 
-fn create_http_server(
-  context: LemmyContext,
-  federation_configs: federation::FederationConfigs,
-  settings: Settings,
-  site_view: SiteView,
-) -> LemmyResult<ServerHandle> {
+fn create_http_server(context: LemmyContext, settings: Settings) -> LemmyResult<ServerHandle> {
   // These must come before HttpServer creation so they can collect data across threads.
   let prom_api_metrics = new_prometheus_metrics()?;
   let idempotency_set = IdempotencySet::default();
+  let federation_configs = context
+    .federation_configs()
+    .cloned()
+    .ok_or_else(|| LemmyErrorType::Unknown("federation config provider missing".into()))?;
 
   // Create Http server
   let bind = (settings.bind, settings.port);
@@ -365,7 +372,6 @@ fn create_http_server(
       .app_data(Data::new(context.clone()))
       .wrap(federation::TenantFederationMiddleware::new(
         federation_configs.clone(),
-        context.clone(),
       ))
       .wrap(IdempotencyMiddleware::new(idempotency_set.clone()))
       .wrap(SessionMiddleware::new(context.clone()))
@@ -380,10 +386,8 @@ fn create_http_server(
       .configure(|cfg| lemmy_api_routes::config(cfg, &rate_limit))
       .configure(|cfg| lemmy_api_routes_v3::config(cfg, &rate_limit))
       .configure(|cfg| {
-        if site_view.local_site.federation_enabled {
-          lemmy_apub::http::routes::config(cfg);
-          webfinger::config(cfg);
-        }
+        lemmy_apub::http::routes::config(cfg);
+        webfinger::config(cfg);
       })
       .configure(|cfg| feeds::config(cfg, &rate_limit))
       .configure(nodeinfo::config)

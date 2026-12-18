@@ -1,0 +1,231 @@
+# Installation Administration API
+
+Installation administrators manage the deployment, its sites, and installation-wide policy. They are stored in `installation_admin` and are not Fediverse actors, local users, or site administrators.
+
+All routes in this document live under `/api/v4/installation`. They do not resolve a site from the Host header, so they work without an enabled site and before the first site exists. Except for `POST /login`, every route requires an installation administrator token in `Authorization: Bearer <token>`. Installation tokens cannot call site APIs, and site session tokens cannot call installation routes.
+
+## Authentication and sessions
+
+### Sign in
+
+```bash
+curl -X POST http://localhost:8536/api/v4/installation/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"lemmy_install","password":"replace-with-a-valid-password"}'
+```
+
+The response contains a session token.
+
+```json
+{"jwt":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."}
+```
+
+Login attempts are rate-limited by client IP with a stricter bucket than other installation routes.
+
+### Read the current administrator
+
+```bash
+curl http://localhost:8536/api/v4/installation/me \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Log out
+
+```bash
+curl -X POST http://localhost:8536/api/v4/installation/logout \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Logout revokes only the current session.
+
+### Change the current password
+
+```bash
+curl -X PUT http://localhost:8536/api/v4/installation/password \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "current_password": "old-valid-password",
+    "new_password": "new-valid-password",
+    "new_password_verify": "new-valid-password"
+  }'
+```
+
+Passwords must be between 10 and 60 characters. A successful password change revokes every session for the administrator, so the next request must sign in again.
+
+### List, create, and delete administrators
+
+```bash
+curl http://localhost:8536/api/v4/installation/admins \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -X POST http://localhost:8536/api/v4/installation/admins \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"second_install","password":"another-valid-password"}'
+
+curl -X DELETE http://localhost:8536/api/v4/installation/admins/2 \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Administrator responses never include password hashes. The system rejects deleting the currently authenticated administrator and deleting the last remaining administrator.
+
+## Sites
+
+### List sites
+
+```bash
+curl http://localhost:8536/api/v4/installation/sites \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+The list includes disabled sites. Each item has the site ID, hostname, site name, `active` or `disabled` status, creation time, federation state, registration mode, safe counters, and whether SMTP is configured. SMTP connection strings are not returned.
+
+### Read one site
+
+```bash
+curl http://localhost:8536/api/v4/installation/sites/1 \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Create a site
+
+```bash
+curl -X POST http://localhost:8536/api/v4/installation/sites \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "hostname": "b.example",
+    "site_name": "Site B",
+    "admin_username": "alice",
+    "admin_password": "valid-site-password",
+    "admin_email": "alice@b.example",
+    "smtp_from_address": "noreply@b.example"
+  }'
+```
+
+### Enable and disable a site
+
+```bash
+curl -X PUT http://localhost:8536/api/v4/installation/sites/1/disable \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -X PUT http://localhost:8536/api/v4/installation/sites/1/enable \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Disabling a site stops request routing and background federation work while preserving its data. Enabling restores routing and worker membership without a process restart.
+
+### Change a site hostname
+
+```bash
+curl -X PUT http://localhost:8536/api/v4/installation/sites/1/hostname \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"hostname":"new-name.example"}'
+```
+
+The hostname can change only while the site has no local users, actors, communities, posts, comments, or other local content. The new hostname must not match an existing site or a removed-site tombstone. An empty disabled site may be renamed.
+
+### Remove a site
+
+```bash
+curl -X DELETE http://localhost:8536/api/v4/installation/sites/1 \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Removal disables the site first, then removes site-owned data and cross-site serving references in one transaction. Shared remote objects and media with remaining references stay available. The hostname is reserved and cannot be assigned again.
+
+### List removed hostnames
+
+```bash
+curl http://localhost:8536/api/v4/installation/removed-sites \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+## Installation settings
+
+### Read settings
+
+```bash
+curl http://localhost:8536/api/v4/installation/settings \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+The response reports the installation email transport source and sender, sites that override email settings, and read-only startup summaries. Database URLs, pict-rs keys, object-storage credentials, and SMTP connection strings are omitted.
+
+### Update installation email transport
+
+```bash
+curl -X PUT http://localhost:8536/api/v4/installation/settings/email \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "smtp_connection": "smtps://user:password@smtp.example:465",
+    "smtp_from_address": "noreply@example.com"
+  }'
+```
+
+Fields that are absent stay unchanged. Send `null` for a field to clear the database value and fall back to the config file. A site with site-specific SMTP settings continues to use those settings. The precedence is site, then database, then config file.
+
+## Installation-wide instance denylist
+
+### List entries
+
+```bash
+curl http://localhost:8536/api/v4/installation/denylist \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Add an entry
+
+```bash
+curl -X POST http://localhost:8536/api/v4/installation/denylist \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "domain": "evil.example",
+    "reason": "spam",
+    "expires_at": 1893456000
+  }'
+```
+
+Domains are normalized to lower case and must not include a scheme, path, or port. Local site hostnames are rejected. A global entry applies to every site, stops outbound delivery, and takes precedence over site allowlists and site blocklists. Site administrators cannot remove a global entry.
+
+### Remove an entry
+
+```bash
+curl -X DELETE http://localhost:8536/api/v4/installation/denylist/1 \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+## Media deletion queue
+
+### List pending deletions
+
+```bash
+curl 'http://localhost:8536/api/v4/installation/media/deletion-queue?limit=20' \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Each entry includes media metadata, queue time, attempt count, last attempt time, and last error. Pass the returned `next_page` value as `page_cursor` for the next page.
+
+### Retry pending deletions
+
+```bash
+curl -X POST http://localhost:8536/api/v4/installation/media/deletion-queue/retry \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{}'
+```
+
+With an empty object the endpoint retries every pending entry. Supply `{"media_ids":[12,15]}` to retry selected entries. The response reports attempted, deleted, failed, and remaining counts. Retries re-check references and storage state before deleting an object.
+
+## Audit log
+
+```bash
+curl 'http://localhost:8536/api/v4/installation/audit?limit=20' \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Successful site lifecycle, administrator account, installation setting, denylist, and media retry actions create audit entries. Rejected actions and no-op requests do not. Entries contain the actor, action, target, time, and redacted details, and never store passwords, tokens, or SMTP credentials. Use the returned `next_page` value as `page_cursor` to continue.

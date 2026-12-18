@@ -14,6 +14,7 @@ use either::Either;
 use lemmy_api_utils::context::LemmyContext;
 use lemmy_db_schema::source::{
   community::Community,
+  installation_instance_denylist::InstallationInstanceDenylist,
   instance::{Instance, InstanceActions},
   local_site::LocalSite,
 };
@@ -68,41 +69,52 @@ pub struct LocalSiteData {
   local_site: Option<LocalSite>,
   allowed_instances: Vec<Instance>,
   blocked_instances: Vec<Instance>,
+  installation_blocked_domains: Vec<String>,
+}
+
+static LOCAL_SITE_DATA_CACHE: LazyLock<Cache<LocalSiteId, Arc<LocalSiteData>>> =
+  LazyLock::new(|| {
+    Cache::builder()
+      .max_capacity(100)
+      .time_to_live(cache_duration(CACHE_DURATION_LONG))
+      .build()
+  });
+
+pub async fn invalidate_local_site_data_cache(local_site_id: LocalSiteId) {
+  LOCAL_SITE_DATA_CACHE.invalidate(&local_site_id).await;
+}
+
+pub fn invalidate_all_local_site_data_cache() {
+  LOCAL_SITE_DATA_CACHE.invalidate_all();
 }
 
 pub async fn local_site_data_cached(
   pool: &mut DbPool<'_>,
   local_site_id: LocalSiteId,
 ) -> LemmyResult<Arc<LocalSiteData>> {
-  // All incoming and outgoing federation actions read the blocklist/allowlist and slur filters
-  // multiple times. This causes a huge number of database reads if we hit the db directly. So we
-  // cache these values for a short time, which will already make a huge difference and ensures that
-  // changes take effect quickly.
-  static CACHE: LazyLock<Cache<LocalSiteId, Arc<LocalSiteData>>> = LazyLock::new(|| {
-    Cache::builder()
-      .max_capacity(100)
-      .time_to_live(cache_duration(CACHE_DURATION_LONG))
-      .build()
-  });
-  if let Some(data) = CACHE.get(&local_site_id).await {
+  if let Some(data) = LOCAL_SITE_DATA_CACHE.get(&local_site_id).await {
     return Ok(data);
   }
 
-  let (local_site, allowed_instances, blocked_instances) = lemmy_diesel_utils::try_join_with_pool!(pool => (
+  let (local_site, allowed_instances, blocked_instances, installation_blocked_domains) = lemmy_diesel_utils::try_join_with_pool!(pool => (
     // LocalSite may be missing
     |pool| async move {
       Ok(SiteView::read_by_id(pool, local_site_id).await.ok().map(|s| s.local_site))
     },
     |pool| Instance::allowlist_for_site(pool, local_site_id),
-    |pool| Instance::blocklist_for_site(pool, local_site_id)
+    |pool| Instance::blocklist_for_site(pool, local_site_id),
+    |pool| InstallationInstanceDenylist::list_active_domains(pool)
   ))?;
 
   let data = Arc::new(LocalSiteData {
     local_site,
     allowed_instances,
     blocked_instances,
+    installation_blocked_domains,
   });
-  CACHE.insert(local_site_id, data.clone()).await;
+  LOCAL_SITE_DATA_CACHE
+    .insert(local_site_id, data.clone())
+    .await;
   Ok(data)
 }
 
@@ -180,6 +192,10 @@ pub fn check_apub_id_valid(apub_id: &Url, local_site_data: &LocalSiteData) -> Le
     .blocked_instances
     .iter()
     .any(|i| domain.to_lowercase().eq(&i.domain.to_lowercase()))
+    || local_site_data
+      .installation_blocked_domains
+      .iter()
+      .any(|blocked| domain.eq_ignore_ascii_case(blocked))
   {
     return Err(UntranslatedError::DomainBlocked(domain.clone()).into());
   }
@@ -379,4 +395,47 @@ pub async fn verify_mod_action(
   check_is_mod_or_admin(&mut context.pool(), mod_.id, community.id).await?;
   CommunityPersonBanView::check(&mut context.pool(), mod_.id, community.id).await?;
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use chrono::Utc;
+  use lemmy_db_schema_file::InstanceId;
+
+  #[test]
+  fn installation_denylist_overrides_site_allowlist() -> LemmyResult<()> {
+    let instance = Instance {
+      id: InstanceId(1),
+      domain: "evil.example".to_string(),
+      published_at: Utc::now(),
+      updated_at: None,
+      software: None,
+      version: None,
+    };
+    let data = LocalSiteData {
+      local_site: Some(LocalSite {
+        federation_enabled: true,
+        ..Default::default()
+      }),
+      allowed_instances: vec![instance],
+      blocked_instances: vec![],
+      installation_blocked_domains: vec!["evil.example".to_string()],
+    };
+    let url = Url::parse("https://evil.example/user/1")?;
+    let error = check_apub_id_valid(&url, &data).unwrap_err();
+    assert!(matches!(
+      error.error_type,
+      lemmy_utils::error::LemmyErrorType::UntranslatedError(Some(
+        lemmy_utils::error::UntranslatedError::DomainBlocked(_)
+      ))
+    ));
+
+    let data = LocalSiteData {
+      installation_blocked_domains: vec![],
+      ..data
+    };
+    assert!(check_apub_id_valid(&url, &data).is_ok());
+    Ok(())
+  }
 }

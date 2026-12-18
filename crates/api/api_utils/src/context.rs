@@ -1,4 +1,6 @@
-use crate::{request::client_builder, tenant::TenantContext};
+use crate::{
+  federation_config::FederationConfigProvider, request::client_builder, tenant::TenantContext,
+};
 use activitypub_federation::config::{Data, FederationConfig};
 use lemmy_db_schema::source::secret::Secret;
 use lemmy_db_schema_file::newtypes::LocalSiteId;
@@ -22,6 +24,7 @@ pub struct LemmyContext {
   secret: Arc<Secret>,
   rate_limit_cell: RateLimit,
   tenant: Option<Arc<TenantContext>>,
+  federation_configs: Option<Arc<dyn FederationConfigProvider>>,
 }
 
 impl LemmyContext {
@@ -39,6 +42,7 @@ impl LemmyContext {
       secret: Arc::new(secret),
       rate_limit_cell,
       tenant: None,
+      federation_configs: None,
     }
   }
   pub fn pool(&self) -> DbPool<'_> {
@@ -71,6 +75,15 @@ impl LemmyContext {
 
   pub fn tenant(&self) -> Option<&Arc<TenantContext>> {
     self.tenant.as_ref()
+  }
+
+  pub fn with_federation_configs(mut self, configs: Arc<dyn FederationConfigProvider>) -> Self {
+    self.federation_configs = Some(configs);
+    self
+  }
+
+  pub fn federation_configs(&self) -> Option<&Arc<dyn FederationConfigProvider>> {
+    self.federation_configs.as_ref()
   }
 
   pub fn site_view(&self) -> LemmyResult<&SiteView> {

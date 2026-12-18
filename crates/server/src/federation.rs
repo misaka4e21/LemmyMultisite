@@ -3,19 +3,20 @@ use actix_web::{
   Error, HttpMessage,
   body::MessageBody,
   dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
-  error::ErrorInternalServerError,
+  error::{ErrorInternalServerError, ErrorNotFound},
 };
 use core::future::Ready;
 use futures_util::future::LocalBoxFuture;
-use lemmy_api_utils::{context::LemmyContext, tenant::TenantContext};
+use lemmy_api_utils::{
+  context::LemmyContext, federation_config::FederationConfigProvider, tenant::TenantContext,
+};
 use lemmy_apub::{FEDERATION_HTTP_FETCH_LIMIT, VerifyUrlData};
 use lemmy_apub_objects::objects::instance::ApubSite;
 use lemmy_db_schema_file::newtypes::LocalSiteId;
 use lemmy_db_views_site::SiteView;
-use lemmy_utils::error::{LemmyErrorType, LemmyResult};
+use lemmy_utils::error::LemmyResult;
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
-
-pub type FederationConfigs = Arc<HashMap<LocalSiteId, FederationConfig<LemmyContext>>>;
+use tokio::sync::{Notify, RwLock};
 
 pub async fn build_federation_config(
   base_context: &LemmyContext,
@@ -54,35 +55,95 @@ pub async fn build_federation_config(
   builder.build().await.map_err(Into::into)
 }
 
-pub async fn build_federation_configs(
-  base_context: &LemmyContext,
+pub async fn build_background_config(
+  context: &LemmyContext,
+) -> LemmyResult<FederationConfig<LemmyContext>> {
+  let domain = context
+    .settings()
+    .bootstrap_hostname()
+    .unwrap_or("localhost")
+    .to_string();
+  let mut builder = FederationConfig::builder();
+  builder
+    .domain(domain)
+    .app_data(context.clone())
+    .client(context.client().clone())
+    .http_fetch_limit(0)
+    .debug(cfg!(debug_assertions))
+    .http_signature_compat(true);
+  builder.build().await.map_err(Into::into)
+}
+
+pub struct FederationConfigService {
+  configs: RwLock<HashMap<LocalSiteId, FederationConfig<LemmyContext>>>,
+  base_context: LemmyContext,
   request_timeout: Option<Duration>,
-) -> LemmyResult<FederationConfigs> {
-  let sites = SiteView::read_all(&mut base_context.pool()).await?;
-  if sites.is_empty() {
-    return Err(LemmyErrorType::LocalSiteNotSetup.into());
+  changed: Arc<Notify>,
+}
+
+impl FederationConfigService {
+  pub fn new_with_notifier(
+    base_context: LemmyContext,
+    request_timeout: Option<Duration>,
+    changed: Arc<Notify>,
+  ) -> Self {
+    Self {
+      configs: RwLock::new(HashMap::new()),
+      base_context,
+      request_timeout,
+      changed,
+    }
+  }
+}
+
+#[async_trait::async_trait]
+impl FederationConfigProvider for FederationConfigService {
+  async fn get_or_build(
+    &self,
+    site_view: &SiteView,
+  ) -> LemmyResult<FederationConfig<LemmyContext>> {
+    let local_site_id = site_view.local_site.id;
+    let cached = self.configs.read().await.get(&local_site_id).cloned();
+    if let Some(config) = cached {
+      return Ok(config);
+    }
+    let config =
+      build_federation_config(&self.base_context, site_view, self.request_timeout).await?;
+    self
+      .configs
+      .write()
+      .await
+      .insert(local_site_id, config.clone());
+    Ok(config)
   }
 
-  let mut configs = HashMap::new();
-  for site_view in &sites {
-    let config = build_federation_config(base_context, site_view, request_timeout).await?;
-    configs.insert(site_view.local_site.id, config);
+  async fn invalidate(&self, local_site_id: LocalSiteId) {
+    self.configs.write().await.remove(&local_site_id);
+    self.changed.notify_one();
   }
-  Ok(Arc::new(configs))
+
+  async fn invalidate_all(&self) {
+    self.configs.write().await.clear();
+    self.changed.notify_one();
+  }
+
+  fn change_notifier(&self) -> Option<Arc<Notify>> {
+    Some(self.changed.clone())
+  }
+}
+
+fn is_federation_protocol_path(path: &str) -> bool {
+  lemmy_apub::http::routes::is_federation_path(path) || path == "/.well-known/webfinger"
 }
 
 #[derive(Clone)]
 pub struct TenantFederationMiddleware {
-  configs: FederationConfigs,
-  base_context: LemmyContext,
+  configs: Arc<dyn FederationConfigProvider>,
 }
 
 impl TenantFederationMiddleware {
-  pub fn new(configs: FederationConfigs, base_context: LemmyContext) -> Self {
-    TenantFederationMiddleware {
-      configs,
-      base_context,
-    }
+  pub fn new(configs: Arc<dyn FederationConfigProvider>) -> Self {
+    TenantFederationMiddleware { configs }
   }
 }
 
@@ -102,15 +163,13 @@ where
     std::future::ready(Ok(TenantFederationService {
       service: Rc::new(service),
       configs: self.configs.clone(),
-      base_context: self.base_context.clone(),
     }))
   }
 }
 
 pub struct TenantFederationService<S> {
   service: Rc<S>,
-  configs: FederationConfigs,
-  base_context: LemmyContext,
+  configs: Arc<dyn FederationConfigProvider>,
 }
 
 impl<S, B> Service<ServiceRequest> for TenantFederationService<S>
@@ -128,17 +187,18 @@ where
   fn call(&self, req: ServiceRequest) -> Self::Future {
     let svc = self.service.clone();
     let configs = self.configs.clone();
-    let base_context = self.base_context.clone();
 
     Box::pin(async move {
-      let tenant = TenantContext::from_request_extensions(req.request())
-        .ok_or_else(|| ErrorInternalServerError("tenant context missing"))?;
-      let config = match configs.get(&tenant.local_site().id).cloned() {
-        Some(config) => config,
-        None => build_federation_config(&base_context, &tenant.site_view, None)
-          .await
-          .map_err(ErrorInternalServerError)?,
+      let Some(tenant) = TenantContext::from_request_extensions(req.request()) else {
+        return svc.call(req).await;
       };
+      if is_federation_protocol_path(req.path()) && !tenant.local_site().federation_enabled {
+        return Err(ErrorNotFound("federation disabled for site"));
+      }
+      let config = configs
+        .get_or_build(&tenant.site_view)
+        .await
+        .map_err(ErrorInternalServerError)?;
       req.extensions_mut().insert(config);
       svc.call(req).await
     })

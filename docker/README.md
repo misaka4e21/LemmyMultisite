@@ -136,7 +136,9 @@ The single-process multisite variant is in
 and serves all five hostnames through one backend and database. Start it with
 `docker compose -f docker/federation/docker-compose.multisite.yml up -d`, then
 run `./docker/federation/create-multisite-sites.sh` to create the remaining
-sites through the installation administration API. The script is safe to rerun.
+sites through the installation administration API. Installation administration
+requests do not need a site Host header, so the script also works before the
+first site exists or while every site is disabled. The script is safe to rerun.
 Set `MULTISITE_INSTALLATION_ADMIN_USERNAME` and
 `MULTISITE_INSTALLATION_ADMIN_PASSWORD` consistently for both Compose and the
 script to override the local test credentials.

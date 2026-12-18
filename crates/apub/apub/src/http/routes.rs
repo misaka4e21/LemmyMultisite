@@ -65,6 +65,20 @@ pub fn config(cfg: &mut web::ServiceConfig) {
   );
 }
 
+/// Returns true when the path belongs to the mounted ActivityPub or federation protocol routes.
+pub fn is_federation_path(path: &str) -> bool {
+  let path = path.trim_end_matches('/');
+  path.is_empty()
+    || path == "/site_outbox"
+    || path == "/inbox"
+    || path.starts_with("/c/")
+    || path.starts_with("/u/")
+    || path.starts_with("/m/")
+    || path.starts_with("/post/")
+    || path.starts_with("/comment/")
+    || path.starts_with("/activities/")
+}
+
 /// Without this, things like webfinger or RSS feeds stop working, as all requests seem to get
 /// routed into the inbox service (because it covers the root path). So we filter out anything that
 /// definitely can't be an inbox request (based on Accept header and request method).

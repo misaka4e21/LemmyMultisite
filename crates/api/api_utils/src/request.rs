@@ -11,7 +11,7 @@ use lemmy_db_schema::{
   source::{
     images::{ImageDetails, ImageDetailsInsertForm},
     local_site::LocalSite,
-    media::{MediaObject, MediaObjectInsertForm, MediaReference},
+    media::{MediaDeletionQueueRow, MediaObject, MediaObjectInsertForm, MediaReference},
     post::{Post, PostUpdateForm},
     post_thumbnail::{PostThumbnailSource, PostThumbnailSourceForm},
   },
@@ -20,7 +20,7 @@ use lemmy_db_schema_file::{
   PersonId,
   enums::ImageMode,
   newtypes::{LocalSiteId, PostId},
-  schema::media_object,
+  schema::{media_deletion_queue, media_object, media_reference},
 };
 use lemmy_db_views_post::api::{LinkMetadata, OpenGraphData};
 use lemmy_db_views_site::SiteView;
@@ -437,11 +437,29 @@ pub async fn purge_image_from_pictrs(alias: &str, context: &LemmyContext) -> Lem
 /// alias. Callers MUST check if the user has permission to delete the alias
 /// before calling this function (the user is an admin or the image belongs to the user).
 pub async fn delete_image_alias(alias: &str, context: &LemmyContext) -> LemmyResult<()> {
-  delete_image_alias_inner(alias, context, false).await
+  delete_image_alias_inner(alias, context, false)
+    .await
+    .map(|_| ())
 }
 
 /// Deletes an alias which was queued after its last tracked reference disappeared.
 pub async fn delete_queued_image_alias(alias: &str, context: &LemmyContext) -> LemmyResult<()> {
+  delete_queued_image_alias_with_outcome(alias, context)
+    .await
+    .map(|_| ())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedMediaDeletionOutcome {
+  Deleted,
+  Released,
+  Missing,
+}
+
+pub async fn delete_queued_image_alias_with_outcome(
+  alias: &str,
+  context: &LemmyContext,
+) -> LemmyResult<QueuedMediaDeletionOutcome> {
   delete_image_alias_inner(alias, context, true).await
 }
 
@@ -477,11 +495,14 @@ async fn delete_image_alias_inner(
   alias: &str,
   context: &LemmyContext,
   require_queue: bool,
-) -> LemmyResult<()> {
-  use diesel::{ExpressionMethods, OptionalExtension, QueryDsl};
+) -> LemmyResult<QueuedMediaDeletionOutcome> {
+  use diesel::{
+    ExpressionMethods, OptionalExtension, QueryDsl,
+    dsl::{delete, exists, select},
+  };
   use diesel_async::{AsyncConnection, RunQueryDsl};
   #[derive(diesel::QueryableByName)]
-  struct Queued {
+  struct BoolValue {
     #[diesel(sql_type = diesel::sql_types::Bool)]
     value: bool,
   }
@@ -489,8 +510,8 @@ async fn delete_image_alias_inner(
   let url = format!("{}internal/delete?alias={}", pictrs_config.url, alias);
   let mut pool = context.pool();
   let conn = &mut get_conn(&mut pool).await?;
-  conn
-    .transaction::<(), LemmyError, _>(async |conn| {
+  let (outcome, http_error) = conn
+    .transaction::<(QueuedMediaDeletionOutcome, Option<String>), LemmyError, _>(async |conn| {
       let registered = media_object::table
         .filter(media_object::canonical_pictrs_alias.eq(alias))
         .for_update()
@@ -498,45 +519,106 @@ async fn delete_image_alias_inner(
         .await
         .optional()?;
       if registered.is_none() && require_queue {
-        return Ok(());
+        return Ok((QueuedMediaDeletionOutcome::Missing, None));
       }
       if let Some(media) = &registered {
         let ready = diesel::sql_query(
           "SELECT completed AS value FROM media_reference_backfill_state WHERE singleton = true",
         )
-        .get_result::<Queued>(conn)
+        .get_result::<BoolValue>(conn)
         .await?;
         if !ready.value {
-          return Err(LemmyErrorType::CouldntUpdate.into());
+          let reason = "media reference backfill is not complete";
+          let queued = media_deletion_queue::table
+            .find(media.id)
+            .first::<MediaDeletionQueueRow>(conn)
+            .await
+            .optional()?;
+          if queued.is_some() {
+            MediaDeletionQueueRow::record_attempt_in_conn(conn, media.id, Some(reason)).await?;
+          }
+          return Ok((
+            QueuedMediaDeletionOutcome::Missing,
+            Some(reason.to_string()),
+          ));
         }
-        let queued = diesel::sql_query(
-          "SELECT EXISTS(SELECT 1 FROM media_deletion_queue WHERE media_id = $1) AS value",
-        )
-        .bind::<diesel::sql_types::BigInt, _>(media.id)
-        .get_result::<Queued>(conn)
-        .await?;
-        if !queued.value {
-          return Err(LemmyErrorType::CouldntUpdate.into());
+        if require_queue {
+          let queued = media_deletion_queue::table
+            .find(media.id)
+            .first::<MediaDeletionQueueRow>(conn)
+            .await
+            .optional()?;
+          if queued.is_none() {
+            return Err(LemmyErrorType::CouldntUpdate.into());
+          }
+          let upload_refs = select(exists(
+            media_reference::table.filter(media_reference::media_id.eq(media.id)),
+          ))
+          .get_result::<bool>(conn)
+          .await?;
+          let content_refs = diesel::sql_query(
+            "SELECT EXISTS(SELECT 1 FROM media_content_reference WHERE media_id = $1) AS value",
+          )
+          .bind::<diesel::sql_types::BigInt, _>(media.id)
+          .get_result::<BoolValue>(conn)
+          .await?
+          .value;
+          if upload_refs || content_refs {
+            delete(media_deletion_queue::table.find(media.id))
+              .execute(conn)
+              .await?;
+            return Ok((QueuedMediaDeletionOutcome::Released, None));
+          }
         }
       }
-      let response = context
+      let send_result = context
         .pictrs_client()
         .post(&url)
-        .header("X-Api-Token", pictrs_config.api_key.unwrap_or_default())
+        .header(
+          "X-Api-Token",
+          pictrs_config.api_key.clone().unwrap_or_default(),
+        )
         .timeout(REQWEST_TIMEOUT)
         .send()
-        .await?;
-      if response.status() != reqwest::StatusCode::NOT_FOUND {
-        response.error_for_status()?;
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|response| {
+          if response.status() == reqwest::StatusCode::NOT_FOUND {
+            Ok(())
+          } else {
+            response
+              .error_for_status()
+              .map(|_| ())
+              .map_err(|e| e.to_string())
+          }
+        });
+      if let Err(error) = send_result {
+        if let Some(media) = &registered {
+          let queued = media_deletion_queue::table
+            .find(media.id)
+            .first::<MediaDeletionQueueRow>(conn)
+            .await
+            .optional()?;
+          if queued.is_some() {
+            MediaDeletionQueueRow::record_attempt_in_conn(conn, media.id, Some(&error)).await?;
+          }
+        }
+        return Ok((QueuedMediaDeletionOutcome::Missing, Some(error)));
       }
       if let Some(media) = registered {
         diesel::delete(media_object::table.find(media.id))
           .execute(conn)
           .await?;
+        Ok((QueuedMediaDeletionOutcome::Deleted, None))
+      } else {
+        Ok((QueuedMediaDeletionOutcome::Missing, None))
       }
-      Ok(())
     })
-    .await
+    .await?;
+  if let Some(error) = http_error {
+    return Err(LemmyErrorType::Unknown(error).into());
+  }
+  Ok(outcome)
 }
 
 /// Retrieves the image with local pict-rs and generates a thumbnail. Returns the thumbnail url.

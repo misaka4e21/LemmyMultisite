@@ -8,6 +8,7 @@ use actix_web::{
 use core::future::Ready;
 use futures_util::future::LocalBoxFuture;
 use lemmy_api_utils::{context::LemmyContext, tenant::TenantContext};
+use lemmy_utils::installation::is_installation_admin_path;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -63,6 +64,9 @@ where
     let context = self.context.clone();
 
     Box::pin(async move {
+      if is_installation_admin_path(req.path()) {
+        return svc.call(req).await;
+      }
       let host = req
         .request()
         .headers()
@@ -72,11 +76,59 @@ where
 
       let tenant = TenantContext::read_by_hostname(&mut context.pool(), host)
         .await
-        .map_err(|_| ErrorNotFound("unknown site hostname"))?;
+        .map_err(|_error| ErrorNotFound("unknown site hostname"))?;
       req.extensions_mut().insert(tenant.local_site().id);
       req.extensions_mut().insert(tenant);
 
       svc.call(req).await
     })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::TenantMiddleware;
+  use actix_web::{
+    App, HttpResponse,
+    test::{self, TestRequest},
+    web,
+  };
+  use lemmy_api_utils::context::LemmyContext;
+
+  #[actix_web::test]
+  async fn installation_paths_skip_tenant_resolution() {
+    let context = LemmyContext::init_test_context().await.app_data().clone();
+    let app = test::init_service(
+      App::new()
+        .wrap(TenantMiddleware::new(context))
+        .route(
+          "/api/v4/installation/sites",
+          web::get().to(|| async { HttpResponse::Ok().finish() }),
+        )
+        .route(
+          "/api/v4/site",
+          web::get().to(|| async { HttpResponse::Ok().finish() }),
+        ),
+    )
+    .await;
+
+    let response = test::call_service(
+      &app,
+      TestRequest::get()
+        .uri("/api/v4/installation/sites")
+        .to_request(),
+    )
+    .await;
+    assert!(response.status().is_success());
+
+    let result = test::try_call_service(
+      &app,
+      TestRequest::get()
+        .uri("/api/v4/site")
+        .insert_header(("Host", "unknown.example"))
+        .to_request(),
+    )
+    .await;
+    assert!(result.is_err());
   }
 }

@@ -43,6 +43,7 @@ lemmy_db_views_site = { workspace = true, features = ["full"] }
 lemmy_utils = { workspace = true, features = ["full"] }
 lemmy_db_schema = { workspace = true, features = ["full"] }
 lemmy_api_utils = { workspace = true, features = ["full"] }
+lemmy_apub_objects = { workspace = true }
 lemmy_db_schema_file = { workspace = true }
 activitypub_federation = { workspace = true }
 lemmy_email = { workspace = true }
@@ -53,6 +54,7 @@ futures = { workspace = true }
 reqwest = { workspace = true, features = ["multipart", "stream"] }
 reqwest-middleware = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 url = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }

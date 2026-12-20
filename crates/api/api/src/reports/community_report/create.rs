@@ -13,18 +13,18 @@ use lemmy_api_utils::{
 use lemmy_db_schema::{
   impls::presence::{SiteReportId, combined_report_id, ensure_report_site},
   source::{
-    community::Community,
     community_report::{CommunityReport, CommunityReportForm},
     site::Site,
   },
   traits::Reportable,
 };
+use lemmy_db_views_community::CommunityView;
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_report_combined::{
   ReportCombinedViewInternal,
   api::{CommunityReportResponse, CreateCommunityReport},
 };
-use lemmy_diesel_utils::{connection::get_conn, traits::Crud};
+use lemmy_diesel_utils::connection::get_conn;
 use lemmy_email::admin::send_new_report_email_to_admins;
 use lemmy_utils::error::{LemmyError, LemmyResult};
 
@@ -41,7 +41,16 @@ pub async fn create_community_report(
 
   let person = &local_user_view.person;
   let community_id = data.community_id;
-  let community = Community::read(&mut context.pool(), community_id).await?;
+  let site_id = tenant.local_site().id;
+  let community = CommunityView::read(
+    &mut context.pool(),
+    community_id,
+    Some(&local_user_view.local_user),
+    false,
+    site_id,
+  )
+  .await?
+  .community;
   check_community_user_action(&local_user_view, &community, &mut context.pool()).await?;
   let site = Site::read_from_instance_id(&mut context.pool(), community.instance_id).await?;
 
@@ -59,7 +68,6 @@ pub async fn create_community_report(
 
   let pool = &mut context.pool();
   let conn = &mut get_conn(pool).await?;
-  let site_id = tenant.local_site().id;
   let (report, combined_id) = conn
     .transaction::<_, LemmyError, _>(async |conn| {
       let pool = &mut conn.into();

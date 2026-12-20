@@ -18,7 +18,12 @@ pub async fn verify_email(
 ) -> LemmyResult<Json<SuccessResponse>> {
   let site_view = tenant.site_view.clone();
   let token = data.token.clone();
-  let verification = EmailVerification::read_for_token(&mut context.pool(), &token).await?;
+  let verification = EmailVerification::read_for_token_for_site(
+    &mut context.pool(),
+    &token,
+    tenant.local_site().id,
+  )
+  .await?;
   let local_user_id = verification.local_user_id;
   let local_user_view = LocalUserView::read(&mut context.pool(), local_user_id).await?;
   check_local_user_banned_or_deleted(&local_user_view)?;

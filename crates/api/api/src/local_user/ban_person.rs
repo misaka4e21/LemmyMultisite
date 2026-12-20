@@ -11,6 +11,7 @@ use lemmy_db_schema::{
     instance::{InstanceActions, InstanceBanForm},
     local_user::LocalUser,
     modlog::{Modlog, ModlogInsertForm},
+    login_token::LoginToken,
   },
   traits::Bannable,
 };
@@ -63,6 +64,15 @@ pub async fn ban_from_site(
   );
   if data.ban {
     InstanceActions::ban(&mut context.pool(), &form).await?;
+    if let Ok(target_user) = lemmy_db_views_local_user::LocalUserView::read_person_for_site(
+      &mut context.pool(),
+      data.person_id,
+      local_user_view.local_user.local_site_id,
+    )
+    .await
+    {
+      LoginToken::invalidate_all(&mut context.pool(), target_user.local_user.id).await?;
+    }
   } else {
     InstanceActions::unban(&mut context.pool(), &form).await?;
   }

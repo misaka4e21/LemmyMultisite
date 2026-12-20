@@ -82,13 +82,17 @@ mod tests {
   }
 
   async fn init_data(pool: &mut DbPool<'_>) -> LemmyResult<Data> {
-    let instance = Instance::read_or_create(pool, "my_domain.tld").await?;
+    let domain = format!(
+      "mod-log-{}.example",
+      chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let instance = Instance::read_or_create(pool, &domain).await?;
     let system_acct =
       Person::create(pool, &PersonInsertForm::test_form(instance.id, "langs")).await?;
     let site_form = SiteUpsertForm::new("test site".to_string(), instance.id);
     let site = Site::create(pool, &site_form).await?;
     let local_site_form =
-      LocalSiteInsertForm::new(site.id, system_acct.id, instance.domain.clone());
+      LocalSiteInsertForm::new(site.id, system_acct.id, domain);
     let local_site = LocalSite::create(pool, &local_site_form).await?;
 
     Ok(Data {
@@ -107,7 +111,10 @@ mod tests {
     } = init_data(pool).await?;
 
     // John is the mod
-    let john = PersonInsertForm::test_form(instance.id, "john the modder");
+    let john = PersonInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..PersonInsertForm::test_form(instance.id, "john_the_modder")
+    };
     let john = Person::create(pool, &john).await?;
     // Modlog queries are scoped to the acting site, so the moderator needs a local user on it.
     LocalUser::create(
@@ -120,45 +127,66 @@ mod tests {
     )
     .await?;
 
-    let sara_form = PersonInsertForm::test_form(instance.id, "sara");
+    let sara_form = PersonInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..PersonInsertForm::test_form(instance.id, "sara")
+    };
     let sara = Person::create(pool, &sara_form).await?;
 
-    let sara_local_user_form = LocalUserInsertForm::test_form(sara.id);
+    let sara_local_user_form = LocalUserInsertForm {
+      local_site_id: local_site.id,
+      ..LocalUserInsertForm::test_form(sara.id)
+    };
     let sara_local_user = LocalUser::create(pool, &sara_local_user_form, Vec::new()).await?;
 
-    let community_form = CommunityInsertForm::new(
-      instance.id,
-      "mod_community crepes".to_string(),
-      "pubkey".to_string(),
-    );
+    let community_form = CommunityInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..CommunityInsertForm::new(
+        instance.id,
+        "mod_community_crepes".to_string(),
+        "pubkey".to_string(),
+      )
+    };
     let community = Community::create(pool, &community_form).await?;
 
-    let post_form_1 = PostInsertForm::new("A test post tubular".into(), sara.id, community.id);
+    let post_form_1 = PostInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..PostInsertForm::new("A test post tubular".into(), sara.id, community.id)
+    };
     let post_1 = Post::create(pool, &post_form_1).await?;
 
     let post_like_form_1 = PostLikeForm::new(post_1.id, sara.id, Some(true));
     PostActions::like(pool, &post_like_form_1).await?;
 
-    let post_form_2 = PostInsertForm::new("A test post radical".into(), sara.id, community.id);
+    let post_form_2 = PostInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..PostInsertForm::new("A test post radical".into(), sara.id, community.id)
+    };
     let post_2 = Post::create(pool, &post_form_2).await?;
 
-    let comment_form_1 = CommentInsertForm::new(
-      sara.id,
-      post_1.id,
-      community.id,
-      "A test comment tubular".into(),
-    );
+    let comment_form_1 = CommentInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..CommentInsertForm::new(
+        sara.id,
+        post_1.id,
+        community.id,
+        "A test comment tubular".into(),
+      )
+    };
     let comment_1 = Comment::create(pool, &comment_form_1, None).await?;
 
     let comment_like_form_1 = CommentLikeForm::new(comment_1.id, sara.id, Some(true));
     CommentActions::like(pool, &comment_like_form_1).await?;
 
-    let comment_form_2 = CommentInsertForm::new(
-      sara.id,
-      post_2.id,
-      community.id,
-      "A test comment radical".into(),
-    );
+    let comment_form_2 = CommentInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..CommentInsertForm::new(
+        sara.id,
+        post_2.id,
+        community.id,
+        "A test comment radical".into(),
+      )
+    };
     Comment::create(pool, &comment_form_2, None).await?;
 
     // Read saras post to make sure it has a like

@@ -223,7 +223,12 @@ async fn get_feed_user(
     limit: Some(info.get_limit()),
     no_limit: None,
   }
-  .list(&mut context.pool(), None, site_view.site.instance_id)
+  .list(
+    &mut context.pool(),
+    None,
+    site_view.site.instance_id,
+    site_view.local_site.id,
+  )
   .await?
   .items;
 

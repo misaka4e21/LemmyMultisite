@@ -1,9 +1,12 @@
 use crate::{NotificationData, NotificationView, impls::NotificationQuery};
+use diesel::QueryDsl;
+use diesel_async::RunQueryDsl;
 use lemmy_db_schema::{
   NotificationTypeFilter, assert_length,
+  impls::presence::{ensure_community_site, ensure_post_site, ensure_comment_site},
   source::{
     comment::{Comment, CommentInsertForm},
-    community::{Community, CommunityInsertForm},
+      community::{Community, CommunityInsertForm, CommunityUpdateForm},
     instance::Instance,
     modlog::{Modlog, ModlogInsertForm},
     notification::{Notification, NotificationInsertForm},
@@ -12,9 +15,12 @@ use lemmy_db_schema::{
     private_message::{PrivateMessage, PrivateMessageInsertForm},
   },
 };
-use lemmy_db_schema_file::enums::NotificationType;
+  use lemmy_db_schema_file::{
+    enums::NotificationType,
+    schema::{comment_site, community_site, post_site},
+  };
 use lemmy_diesel_utils::{
-  connection::{DbPool, build_db_pool_for_tests},
+    connection::{DbPool, build_db_pool_for_tests, get_conn},
   traits::Crud,
 };
 use lemmy_utils::error::LemmyResult;
@@ -152,6 +158,121 @@ async fn test_private_message() -> LemmyResult<()> {
   assert_length!(2, notifs);
 
   cleanup(data, pool).await
+}
+
+#[tokio::test]
+#[serial]
+async fn notification_targets_require_current_site_presence() -> LemmyResult<()> {
+  use lemmy_db_schema::test_data::TestData;
+
+  let pool = &build_db_pool_for_tests();
+  let pool = &mut pool.into();
+  let data = TestData::create(pool).await?;
+  let community = Community::create(
+    pool,
+    &CommunityInsertForm {
+      origin_local_site_id: Some(data.local_site.id),
+      ..CommunityInsertForm::new(
+        data.instance.id,
+        "notif_presence".into(),
+        "key".into(),
+      )
+    },
+  )
+  .await?;
+  let post = Post::create(
+    pool,
+    &PostInsertForm {
+      origin_local_site_id: Some(data.local_site.id),
+      ..PostInsertForm::new("notification presence post".into(), data.person.id, community.id)
+    },
+  )
+  .await?;
+  let comment = Comment::create(
+    pool,
+    &CommentInsertForm {
+      origin_local_site_id: Some(data.local_site.id),
+      ..CommentInsertForm::new(
+        data.person.id,
+        post.id,
+        community.id,
+        "notification presence comment".into(),
+      )
+    },
+    None,
+  )
+  .await?;
+  let notifications = Notification::create(
+    pool,
+    &[
+      NotificationInsertForm::new_post(&post, data.person.id, NotificationType::Subscribed),
+      NotificationInsertForm::new_comment(&comment, data.person.id, NotificationType::Reply),
+    ],
+  )
+  .await?;
+  assert_eq!(2, notifications.len());
+  assert_eq!(2, NotificationView::get_unread_count(pool, &data.person, false).await?);
+  assert_length!(2, NotificationQuery::default().list(pool, &data.person).await?);
+  assert!(
+    NotificationView::read(pool, notifications[0].id, &data.person)
+      .await
+      .is_ok()
+  );
+
+  {
+    let conn = &mut get_conn(pool).await?;
+    diesel::delete(community_site::table.find((data.local_site.id, community.id)))
+      .execute(conn)
+      .await?;
+  }
+  assert_eq!(0, NotificationView::get_unread_count(pool, &data.person, false).await?);
+  assert_length!(0, NotificationQuery::default().list(pool, &data.person).await?);
+  assert!(
+    NotificationView::read(pool, notifications[0].id, &data.person)
+      .await
+      .is_err()
+  );
+  ensure_community_site(pool, data.local_site.id, community.id).await?;
+
+  {
+    let conn = &mut get_conn(pool).await?;
+    diesel::delete(post_site::table.find((data.local_site.id, post.id)))
+      .execute(conn)
+      .await?;
+  }
+  assert_eq!(0, NotificationView::get_unread_count(pool, &data.person, false).await?);
+  ensure_post_site(pool, data.local_site.id, post.id).await?;
+
+  {
+    let conn = &mut get_conn(pool).await?;
+    diesel::delete(comment_site::table.find((data.local_site.id, comment.id)))
+      .execute(conn)
+      .await?;
+  }
+  assert_eq!(1, NotificationView::get_unread_count(pool, &data.person, false).await?);
+  let remaining = NotificationQuery::default().list(pool, &data.person).await?;
+  assert_eq!(
+    Some(post.id),
+    remaining
+      .items
+      .iter()
+      .next()
+      .and_then(|n| n.notification.post_id)
+  );
+  ensure_comment_site(pool, data.local_site.id, comment.id).await?;
+
+  Community::update(
+    pool,
+    community.id,
+    &CommunityUpdateForm {
+      removed: Some(true),
+      ..Default::default()
+    },
+  )
+  .await?;
+  assert_eq!(0, NotificationView::get_unread_count(pool, &data.person, false).await?);
+
+  data.delete(pool).await
 }
 
 #[tokio::test]

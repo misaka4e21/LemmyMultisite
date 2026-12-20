@@ -11,6 +11,7 @@ use lemmy_api_utils::{
   },
 };
 use lemmy_db_schema::{
+  impls::presence::community_site_exists,
   source::{
     community::{Community, CommunityActions, CommunityFollowerForm},
     multi_community::{MultiCommunity, MultiCommunityEntry, MultiCommunityEntryForm},
@@ -22,7 +23,7 @@ use lemmy_db_views_community::api::{CommunityResponse, CreateOrDeleteMultiCommun
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::traits::Crud;
-use lemmy_utils::error::LemmyResult;
+use lemmy_utils::error::{LemmyErrorType, LemmyResult};
 
 pub async fn create_multi_community_entry(
   Json(data): Json<CreateOrDeleteMultiCommunityEntry>,
@@ -34,12 +35,17 @@ pub async fn create_multi_community_entry(
 
   check_local_user_banned_or_deleted(&local_user_view)?;
 
+  let local_site_id = local_user_view.local_user.local_site_id;
   let multi = MultiCommunity::read(&mut context.pool(), data.id).await?;
-  check_multi_community_creator(&multi, &local_user_view)?;
+  check_multi_community_creator(&mut context.pool(), &multi, &local_user_view, local_site_id)
+    .await?;
 
   let community = Community::read(&mut context.pool(), community_id).await?;
   check_community_deleted_removed(&community)?;
   check_community_not_banned(&mut context.pool(), tenant.local_site().id, community.id).await?;
+  if !community_site_exists(&mut context.pool(), local_site_id, community.id).await? {
+    return Err(LemmyErrorType::NotFound.into());
+  }
 
   MultiCommunityEntry::check_entry_limit(&mut context.pool(), data.id).await?;
 

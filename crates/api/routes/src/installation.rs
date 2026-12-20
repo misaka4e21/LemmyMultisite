@@ -86,11 +86,16 @@ pub async fn installation_admin_login(
   let Some(admin) =
     InstallationAdmin::read_by_username(&mut context.pool(), &data.username).await?
   else {
+    let password = data.password.clone();
+    spawn_blocking(move || InstallationAdmin::verify_password_or_dummy(None, &password)).await?;
     return Err(LemmyErrorType::IncorrectLogin.into());
   };
   let password = data.password.clone();
-  let verify_admin = admin.clone();
-  let valid = spawn_blocking(move || verify_admin.verify_password(&password)).await?;
+  let stored_hash = admin.password_encrypted.clone();
+  let valid = spawn_blocking(move || {
+    InstallationAdmin::verify_password_or_dummy(Some(stored_hash.as_str()), &password)
+  })
+  .await?;
   if !valid {
     return Err(LemmyErrorType::IncorrectLogin.into());
   }

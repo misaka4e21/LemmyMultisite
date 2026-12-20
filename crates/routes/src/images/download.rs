@@ -35,28 +35,29 @@ pub async fn get_image(
 
   let name = filename.into_inner();
 
-  if let Some(media) = MediaObject::read_by_alias(&mut context.pool(), &name).await? {
-    let mut pool = context.pool();
-    let references =
-      MediaReference::list_for_site_and_media(&mut pool, local_site.id, media.id).await?;
-    if references.is_empty() {
-      return Err(LemmyErrorType::NotFound.into());
+  let Some(media) = MediaObject::read_by_alias(&mut context.pool(), &name).await? else {
+    return Err(LemmyErrorType::NotFound.into());
+  };
+  let mut pool = context.pool();
+  let references =
+    MediaReference::list_for_site_and_media(&mut pool, local_site.id, media.id).await?;
+  if references.is_empty() {
+    return Err(LemmyErrorType::NotFound.into());
+  }
+  let has_unprotected_reference =
+    has_unprotected_media_reference(&mut pool, local_site.id, media.id).await?;
+  if !has_unprotected_reference {
+    let mut authorized = false;
+    for reference in references {
+      if media_reference_has_access(&context, &tenant, local_user_view.as_ref(), reference.id)
+        .await?
+      {
+        authorized = true;
+        break;
+      }
     }
-    let has_unprotected_reference =
-      has_unprotected_media_reference(&mut pool, local_site.id, media.id).await?;
-    if !has_unprotected_reference {
-      let mut authorized = false;
-      for reference in references {
-        if media_reference_has_access(&context, &tenant, local_user_view.as_ref(), reference.id)
-          .await?
-        {
-          authorized = true;
-          break;
-        }
-      }
-      if !authorized {
-        return Err(LemmyErrorType::NotFound.into());
-      }
+    if !authorized {
+      return Err(LemmyErrorType::NotFound.into());
     }
   }
 
@@ -274,13 +275,31 @@ fn file_type(file_type: Option<String>, name: &str) -> LemmyResult<PictrsFileTyp
 
 #[cfg(test)]
 mod tests {
-  use super::{PictrsFileType, download_filename_from_url_path, set_content_disposition};
+  use super::{
+    PictrsFileType, download_filename_from_url_path, get_image, set_content_disposition,
+  };
   use crate::images::download::file_type;
   use actix_web::{
-    HttpResponse,
+    HttpResponse, test::TestRequest,
     http::{StatusCode, header::CONTENT_DISPOSITION},
+    web::{Path, Query},
   };
-  use lemmy_utils::error::LemmyResult;
+  use lemmy_api_utils::context::LemmyContext;
+  use lemmy_db_schema::{
+    impls::media::UploadRegistration,
+    source::{
+      community::{Community, CommunityInsertForm},
+      media::{MediaObject, MediaObjectInsertForm, MediaReference},
+      post::{Post, PostInsertForm},
+      protected_media_reference::{ProtectedMediaReference, ProtectedMediaReferenceInsertForm},
+    },
+    test_data::TestData,
+  };
+  use lemmy_db_schema_file::enums::CommunityVisibility;
+  use lemmy_db_views_local_image::api::ImageGetParams;
+  use lemmy_diesel_utils::traits::Crud;
+  use lemmy_utils::error::{LemmyErrorType, LemmyResult};
+  use serial_test::serial;
 
   #[tokio::test]
   async fn image_file_type_tests() -> LemmyResult<()> {
@@ -403,5 +422,160 @@ mod tests {
         .and_then(|header| header.to_str().ok()),
       Some("inline; filename=\"h%C3%A9ron.jpg\"")
     );
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn unregistered_alias_is_not_forwarded_to_pictrs() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let data = TestData::create(&mut base.pool()).await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let tenant = context
+      .tenant()
+      .expect("tenant context")
+      .as_ref()
+      .clone();
+    let web_context = actix_web::web::Data::new(context.app_data().clone());
+    let alias = format!(
+      "missing-{}",
+      chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let err = get_image(
+      Path::from(alias),
+      Query(ImageGetParams::default()),
+      TestRequest::default().to_http_request(),
+      None,
+      web_context,
+      tenant,
+    )
+    .await
+    .err()
+    .expect("unregistered alias must fail");
+    assert_eq!(LemmyErrorType::NotFound, err.error_type);
+    data.delete(&mut context.pool()).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn deleted_media_row_is_not_forwarded_to_pictrs() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let data = TestData::create(&mut base.pool()).await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let tenant = context.tenant().expect("tenant context").as_ref().clone();
+    let web_context = actix_web::web::Data::new(context.app_data().clone());
+    let suffix = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let alias = format!("deleted-{suffix}");
+    let (media, _) = MediaObject::create_or_read(
+      &mut context.pool(),
+      &MediaObjectInsertForm {
+        content_hash: format!("deleted-hash-{suffix}"),
+        canonical_pictrs_alias: alias.clone(),
+        size_bytes: 10,
+        width: 1,
+        height: 1,
+        content_type: "image/png".into(),
+        blurhash: None,
+      },
+    )
+    .await?;
+    assert_eq!(1, MediaObject::delete_by_alias(&mut context.pool(), &alias).await?);
+    assert!(MediaObject::read(&mut context.pool(), media.id).await?.is_none());
+    let err = get_image(
+      Path::from(alias),
+      Query(ImageGetParams::default()),
+      TestRequest::default().to_http_request(),
+      None,
+      web_context,
+      tenant,
+    )
+    .await
+    .err()
+    .expect("deleted media row must fail");
+    assert_eq!(LemmyErrorType::NotFound, err.error_type);
+    data.delete(&mut context.pool()).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn protected_image_keeps_access_checks() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let pool = &mut base.pool();
+    let data = TestData::create(pool).await?;
+    let community = Community::create(
+      pool,
+      &CommunityInsertForm {
+        local: Some(true),
+        origin_local_site_id: Some(data.local_site.id),
+        visibility: Some(CommunityVisibility::Private),
+        ..CommunityInsertForm::new(data.instance.id, "protected_media".into(), "key".into())
+      },
+    )
+    .await?;
+    let post = Post::create(
+      pool,
+      &PostInsertForm {
+        origin_local_site_id: Some(data.local_site.id),
+        ..PostInsertForm::new("protected media post".into(), data.person.id, community.id)
+      },
+    )
+    .await?;
+    let suffix = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let alias = format!("protected-{suffix}");
+    let registration = MediaReference::register_upload(
+      pool,
+      &MediaObjectInsertForm {
+        content_hash: format!("protected-hash-{suffix}"),
+        canonical_pictrs_alias: alias.clone(),
+        size_bytes: 10,
+        width: 1,
+        height: 1,
+        content_type: "image/png".into(),
+        blurhash: None,
+      },
+      data.local_site.id,
+      None,
+      Some(post.id),
+      "protected",
+    )
+    .await?;
+    let media = match registration {
+      UploadRegistration::Ready(media, _) => media,
+      UploadRegistration::Retry(_) => {
+        return Err(lemmy_utils::error::LemmyErrorType::CouldntCreate.into());
+      }
+    };
+    let reference = MediaReference::list_for_site_and_media(pool, data.local_site.id, media.id)
+      .await?
+      .into_iter()
+      .next()
+      .ok_or(lemmy_utils::error::LemmyErrorType::NotFound)?;
+    ProtectedMediaReference::ensure(
+      pool,
+      &ProtectedMediaReferenceInsertForm {
+        local_site_id: data.local_site.id,
+        file_reference_id: None,
+        media_reference_id: Some(reference.id),
+        post_id: Some(post.id),
+        private_message_id: None,
+      },
+    )
+    .await?;
+
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let tenant = context.tenant().expect("tenant context").as_ref().clone();
+    let web_context = actix_web::web::Data::new(context.app_data().clone());
+    let err = get_image(
+      Path::from(alias),
+      Query(ImageGetParams::default()),
+      TestRequest::default().to_http_request(),
+      None,
+      web_context,
+      tenant,
+    )
+    .await
+    .err()
+    .expect("anonymous protected read must fail");
+    assert_eq!(LemmyErrorType::NotFound, err.error_type);
+    data.delete(&mut context.pool()).await
   }
 }

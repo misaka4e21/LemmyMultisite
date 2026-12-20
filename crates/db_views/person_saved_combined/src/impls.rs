@@ -12,8 +12,10 @@ use lemmy_db_schema::{
   utils::{
     limit_fetch,
     queries::filters::{
-      filter_home_hidden_followers_accepted, filter_not_banned_community_for_instance,
-      filter_private_or_followed,
+      filter_comment_not_deleted_or_removed, filter_comment_site_visible,
+      filter_community_site_visible, filter_home_hidden_followers_accepted,
+      filter_not_banned_community_for_instance, filter_post_not_deleted_or_removed,
+      filter_post_site_visible, filter_private_or_followed,
     },
   },
 };
@@ -128,11 +130,25 @@ impl PersonSavedCombinedQuery {
   ) -> LemmyResult<PagedResponse<PostCommentCombinedView>> {
     let my_person_id = user.local_user.person_id;
     let local_instance_id = user.person.instance_id;
+    let local_site_id = user.local_user.local_site_id;
 
     let limit = limit_fetch(self.limit, self.no_limit)?;
 
     let mut query = Self::joins(my_person_id, local_instance_id)
       .filter(person_saved_combined::person_id.eq(my_person_id))
+      .filter(filter_community_site_visible(local_site_id))
+      .filter(filter_post_site_visible(local_site_id))
+      .filter(
+        person_saved_combined::comment_id
+          .is_null()
+          .or(filter_comment_site_visible(local_site_id)),
+      )
+      .filter(filter_post_not_deleted_or_removed())
+      .filter(
+        person_saved_combined::comment_id
+          .is_null()
+          .or(filter_comment_not_deleted_or_removed()),
+      )
       .filter(filter_not_banned_community_for_instance(local_instance_id))
       .filter(filter_private_or_followed())
       .filter(filter_home_hidden_followers_accepted())
@@ -196,19 +212,27 @@ impl PersonSavedCombinedQuery {
 mod tests {
   use super::*;
   use crate::{LocalUserView, impls::PersonSavedCombinedQuery};
+  use diesel::QueryDsl;
+  use diesel_async::RunQueryDsl;
   use lemmy_db_schema::{
+    impls::presence::{ensure_comment_site, ensure_post_site, set_post_site_removed},
     source::{
-      comment::{Comment, CommentActions, CommentInsertForm, CommentSavedForm},
+      comment::{
+        Comment, CommentActions, CommentInsertForm, CommentSavedForm, CommentUpdateForm,
+      },
       community::{Community, CommunityInsertForm},
       instance::Instance,
+      local_site::{LocalSite, LocalSiteInsertForm},
       local_user::{LocalUser, LocalUserInsertForm},
       person::{Person, PersonInsertForm},
-      post::{Post, PostActions, PostInsertForm, PostSavedForm},
+      post::{Post, PostActions, PostInsertForm, PostSavedForm, PostUpdateForm},
+      site::{Site, SiteUpsertForm},
     },
     traits::Saveable,
   };
+  use lemmy_db_schema_file::schema::{comment_site, post_site};
   use lemmy_diesel_utils::{
-    connection::{DbPool, build_db_pool_for_tests},
+    connection::{DbPool, build_db_pool_for_tests, get_conn},
     traits::Crud,
   };
   use lemmy_utils::error::LemmyResult;
@@ -227,10 +251,24 @@ mod tests {
 
   async fn init_data(pool: &mut DbPool<'_>) -> LemmyResult<Data> {
     let instance = Instance::read_or_create(pool, "my_domain.tld").await?;
+    let site = Site::create(pool, &SiteUpsertForm::new("saved site".into(), instance.id)).await?;
+    let system_person = Person::create(
+      pool,
+      &PersonInsertForm::test_form(instance.id, "saved_system"),
+    )
+    .await?;
+    let local_site = LocalSite::create(
+      pool,
+      &LocalSiteInsertForm::new(site.id, system_person.id, "my_domain.tld".into()),
+    )
+    .await?;
 
     let timmy_form = PersonInsertForm::test_form(instance.id, "timmy_pcv");
     let timmy = Person::create(pool, &timmy_form).await?;
-    let timmy_local_user_form = LocalUserInsertForm::test_form(timmy.id);
+    let timmy_local_user_form = LocalUserInsertForm {
+      local_site_id: local_site.id,
+      ..LocalUserInsertForm::test_form(timmy.id)
+    };
     let timmy_local_user = LocalUser::create(pool, &timmy_local_user_form, vec![]).await?;
     let timmy_view = LocalUserView {
       local_user: timmy_local_user,
@@ -417,6 +455,92 @@ mod tests {
 
     cleanup(data, pool).await?;
 
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn saved_respects_presence_and_removal() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = init_data(pool).await?;
+    let local_site_id = data.timmy_view.local_user.local_site_id;
+
+    PostActions::save(pool, &PostSavedForm::new(data.timmy_post.id, data.timmy.id)).await?;
+    CommentActions::save(
+      pool,
+      &CommentSavedForm::new(data.timmy.id, data.sara_comment_2.id),
+    )
+    .await?;
+    let saved = PersonSavedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(2, saved.len());
+
+    {
+      let conn = &mut get_conn(pool).await?;
+      diesel::delete(post_site::table.find((local_site_id, data.timmy_post.id)))
+        .execute(conn)
+        .await?;
+    }
+    let saved = PersonSavedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(1, saved.len());
+    assert!(!saved.iter().any(|v| matches!(v, PostCommentCombinedView::Post(_))));
+    ensure_post_site(pool, local_site_id, data.timmy_post.id).await?;
+
+    set_post_site_removed(pool, local_site_id, data.timmy_post.id, true).await?;
+    let saved = PersonSavedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(1, saved.len());
+    assert!(!saved.iter().any(|v| matches!(v, PostCommentCombinedView::Post(_))));
+    set_post_site_removed(pool, local_site_id, data.timmy_post.id, false).await?;
+
+    {
+      let conn = &mut get_conn(pool).await?;
+      diesel::delete(comment_site::table.find((local_site_id, data.sara_comment_2.id)))
+        .execute(conn)
+        .await?;
+    }
+    let saved = PersonSavedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(1, saved.len());
+    assert!(!saved.iter().any(|v| matches!(v, PostCommentCombinedView::Comment(_))));
+    ensure_comment_site(pool, local_site_id, data.sara_comment_2.id).await?;
+
+    Comment::update(
+      pool,
+      data.sara_comment_2.id,
+      &CommentUpdateForm {
+        removed: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let saved = PersonSavedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(1, saved.len());
+    assert!(!saved.iter().any(|v| matches!(v, PostCommentCombinedView::Comment(_))));
+
+    Post::update(
+      pool,
+      data.timmy_post.id,
+      &PostUpdateForm {
+        removed: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let saved = PersonSavedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert!(saved.is_empty());
+
+    cleanup(data, pool).await?;
     Ok(())
   }
 }

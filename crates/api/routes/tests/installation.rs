@@ -501,6 +501,36 @@ async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
   )
   .await;
 
+  let unknown_login = test::call_service(
+    &app,
+    test::TestRequest::post()
+      .uri("/api/v4/installation/login")
+      .set_json(serde_json::json!({
+        "username": format!("missing_{suffix}"),
+        "password": "valid-password"
+      }))
+      .to_request(),
+  )
+  .await;
+  let unknown_status = unknown_login.status();
+  let unknown_body: serde_json::Value = test::read_body_json(unknown_login).await;
+  let wrong_login = test::call_service(
+    &app,
+    test::TestRequest::post()
+      .uri("/api/v4/installation/login")
+      .set_json(serde_json::json!({
+        "username": username,
+        "password": "wrong-password"
+      }))
+      .to_request(),
+  )
+  .await;
+  let wrong_status = wrong_login.status();
+  let wrong_body: serde_json::Value = test::read_body_json(wrong_login).await;
+  assert!(!unknown_status.is_success());
+  assert_eq!(unknown_status, wrong_status);
+  assert_eq!(unknown_body, wrong_body);
+
   let login_response = test::call_service(
     &app,
     test::TestRequest::post()

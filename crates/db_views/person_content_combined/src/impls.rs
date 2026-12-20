@@ -13,8 +13,10 @@ use lemmy_db_schema::{
   utils::{
     limit_fetch,
     queries::filters::{
-      filter_home_hidden_followers_accepted, filter_not_banned_community_for_instance,
-      filter_private_or_followed,
+      filter_comment_not_deleted_or_removed, filter_comment_site_visible,
+      filter_community_site_visible, filter_home_hidden_followers_accepted,
+      filter_not_banned_community_for_instance, filter_post_not_deleted_or_removed,
+      filter_post_site_visible, filter_private_or_followed,
     },
   },
 };
@@ -27,7 +29,7 @@ use lemmy_db_schema_file::{
     my_community_actions_join, my_local_user_admin_join, my_person_actions_join,
     my_post_actions_join,
   },
-  newtypes::CommunityId,
+  newtypes::{CommunityId, LocalSiteId},
   schema::{comment, community, person, person_content_combined, post, post_actions},
 };
 use lemmy_db_views_post_comment_combined::{
@@ -125,6 +127,7 @@ impl PersonContentCombinedQuery {
     pool: &mut DbPool<'_>,
     user: Option<&LocalUserView>,
     local_instance_id: InstanceId,
+    local_site_id: LocalSiteId,
   ) -> LemmyResult<PagedResponse<PostCommentCombinedView>> {
     let my_local_user = user.as_ref().map(|u| &u.local_user);
     let my_person_id = my_local_user.person_id();
@@ -138,6 +141,19 @@ impl PersonContentCombinedQuery {
     let mut query = Self::joins(my_person_id, local_instance_id)
       // The creator id filter
       .filter(person_content_combined::creator_id.eq(self.creator_id))
+      .filter(filter_community_site_visible(local_site_id))
+      .filter(filter_post_site_visible(local_site_id))
+      .filter(
+        person_content_combined::comment_id
+          .is_null()
+          .or(filter_comment_site_visible(local_site_id)),
+      )
+      .filter(filter_post_not_deleted_or_removed())
+      .filter(
+        person_content_combined::comment_id
+          .is_null()
+          .or(filter_comment_not_deleted_or_removed()),
+      )
       .filter(filter_not_banned_community_for_instance(local_instance_id))
       .filter(filter_private_or_followed())
       .filter(filter_home_hidden_followers_accepted())
@@ -212,22 +228,30 @@ impl PersonContentCombinedQuery {
 mod tests {
   use super::*;
   use chrono::{Days, Utc};
+  use diesel::QueryDsl;
+  use diesel_async::RunQueryDsl;
   use lemmy_db_schema::{
     source::{
-      comment::{Comment, CommentInsertForm},
+      comment::{Comment, CommentInsertForm, CommentUpdateForm},
       community::{Community, CommunityActions, CommunityFollowerForm, CommunityInsertForm},
       instance::Instance,
+      local_site::{LocalSite, LocalSiteInsertForm},
       local_user::{LocalUser, LocalUserInsertForm},
       person::{Person, PersonInsertForm},
-      post::{Post, PostInsertForm},
+      post::{Post, PostInsertForm, PostUpdateForm},
+      site::{Site, SiteUpsertForm},
     },
+    impls::presence::{ensure_post_site, set_post_site_removed},
     traits::Followable,
   };
-  use lemmy_db_schema_file::enums::{CommunityFollowerState, CommunityVisibility};
+  use lemmy_db_schema_file::{
+    enums::{CommunityFollowerState, CommunityVisibility},
+    schema::{community_site, post_site},
+  };
   use lemmy_db_views_local_user::LocalUserView;
   use lemmy_db_views_post_comment_combined::PostCommentCombinedView;
   use lemmy_diesel_utils::{
-    connection::{DbPool, build_db_pool_for_tests},
+    connection::{DbPool, build_db_pool_for_tests, get_conn},
     traits::Crud,
   };
   use lemmy_utils::error::LemmyResult;
@@ -246,14 +270,37 @@ mod tests {
     timmy_comment: Comment,
     sara_comment: Comment,
     sara_comment_2: Comment,
+    local_site_id: LocalSiteId,
   }
 
   async fn init_data(pool: &mut DbPool<'_>) -> LemmyResult<Data> {
     let instance = Instance::read_or_create(pool, "my_domain.tld").await?;
+    let site = Site::create(
+      pool,
+      &SiteUpsertForm::new("pcv site".into(), instance.id),
+    )
+    .await?;
+    let system_person = Person::create(
+      pool,
+      &PersonInsertForm::test_form(
+        instance.id,
+        &format!("pcv_system_{}", Utc::now().timestamp_nanos_opt().unwrap_or_default()),
+      ),
+    )
+    .await?;
+    let local_site = LocalSite::create(
+      pool,
+      &LocalSiteInsertForm::new(site.id, system_person.id, "my_domain.tld".into()),
+    )
+    .await?;
+    let local_site_id = local_site.id;
 
     let timmy_form = PersonInsertForm::test_form(instance.id, "timmy_pcv");
     let timmy = Person::create(pool, &timmy_form).await?;
-    let timmy_local_user_form = LocalUserInsertForm::test_form(timmy.id);
+    let timmy_local_user_form = LocalUserInsertForm {
+      local_site_id,
+      ..LocalUserInsertForm::test_form(timmy.id)
+    };
     let timmy_local_user = LocalUser::create(pool, &timmy_local_user_form, vec![]).await?;
     let timmy_view = LocalUserView {
       local_user: timmy_local_user,
@@ -343,6 +390,7 @@ mod tests {
       timmy_comment,
       sara_comment,
       sara_comment_2,
+      local_site_id,
     })
   }
 
@@ -364,7 +412,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, None, data.instance.id)
+    .list(pool, None, data.instance.id, data.local_site_id)
     .await?;
     assert_eq!(3, timmy_content.len());
 
@@ -393,7 +441,7 @@ mod tests {
       creator_id: data.sara.id,
       ..Default::default()
     }
-    .list(pool, None, data.instance.id)
+    .list(pool, None, data.instance.id, data.local_site_id)
     .await?;
     assert_eq!(3, sara_content.len());
 
@@ -427,7 +475,7 @@ mod tests {
       type_: Some(PersonContentType::Posts),
       ..Default::default()
     }
-    .list(pool, None, data.instance.id)
+    .list(pool, None, data.instance.id, data.local_site_id)
     .await?;
     assert_eq!(2, post_content.len());
     let PostCommentCombinedView::Post(_) = &post_content[0] else {
@@ -442,7 +490,7 @@ mod tests {
       type_: Some(PersonContentType::Comments),
       ..Default::default()
     }
-    .list(pool, None, data.instance.id)
+    .list(pool, None, data.instance.id, data.local_site_id)
     .await?;
     assert_eq!(1, comment_content.len());
     let PostCommentCombinedView::Comment(_) = &comment_content[0] else {
@@ -466,7 +514,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, Some(&data.timmy_view), data.instance.id)
+    .list(pool, Some(&data.timmy_view), data.instance.id, data.local_site_id)
     .await?;
     assert_eq!(3, timmy_content.len());
 
@@ -492,7 +540,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, Some(&data.timmy_view), data.instance.id)
+    .list(pool, Some(&data.timmy_view), data.instance.id, data.local_site_id)
     .await?;
     assert_eq!(5, timmy_content_after_approved.len());
 
@@ -534,7 +582,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, None, data.instance.id)
+    .list(pool, None, data.instance.id, data.local_site_id)
     .await?;
     assert!(!sees_post(&anonymous));
 
@@ -542,7 +590,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, Some(&data.timmy_view), data.instance.id)
+    .list(pool, Some(&data.timmy_view), data.instance.id, data.local_site_id)
     .await?;
     assert!(sees_post(&logged_in));
 
@@ -579,7 +627,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, None, data.instance.id)
+    .list(pool, None, data.instance.id, data.local_site_id)
     .await?
     .items;
     assert!(
@@ -591,7 +639,10 @@ mod tests {
     // Other authenticated user must not see it either
     let sara_view = LocalUserView {
       local_user: {
-        let sara_lu_form = LocalUserInsertForm::test_form(data.sara.id);
+        let sara_lu_form = LocalUserInsertForm {
+          local_site_id: data.local_site_id,
+          ..LocalUserInsertForm::test_form(data.sara.id)
+        };
         LocalUser::create(pool, &sara_lu_form, vec![]).await?
       },
       person: data.sara.clone(),
@@ -602,7 +653,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, Some(&sara_view), data.instance.id)
+    .list(pool, Some(&sara_view), data.instance.id, data.local_site_id)
     .await?
     .items;
     assert!(
@@ -616,7 +667,7 @@ mod tests {
       creator_id: data.timmy.id,
       ..Default::default()
     }
-    .list(pool, Some(&data.timmy_view), data.instance.id)
+    .list(pool, Some(&data.timmy_view), data.instance.id, data.local_site_id)
     .await?
     .items;
     assert!(
@@ -624,6 +675,92 @@ mod tests {
         .iter()
         .any(|v| matches!(v, PostCommentCombinedView::Post(p) if p.post.id == scheduled_post.id))
     );
+
+    cleanup(data, pool).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn presence_and_removal_filters() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = init_data(pool).await?;
+
+    let content = || PersonContentCombinedQuery {
+      creator_id: data.timmy.id,
+      ..Default::default()
+    };
+    let initial = content()
+      .list(pool, None, data.instance.id, data.local_site_id)
+      .await?;
+    assert_eq!(3, initial.len());
+
+    // A missing post presence row hides the post.
+    {
+      let conn = &mut get_conn(pool).await?;
+      diesel::delete(post_site::table.find((data.local_site_id, data.timmy_post.id)))
+        .execute(conn)
+        .await?;
+    }
+    let after_missing = content()
+      .list(pool, None, data.instance.id, data.local_site_id)
+      .await?;
+    assert!(
+      !after_missing
+        .iter()
+        .any(|v| matches!(v, PostCommentCombinedView::Post(p) if p.post.id == data.timmy_post.id))
+    );
+    ensure_post_site(pool, data.local_site_id, data.timmy_post.id).await?;
+
+    // A site-local removal hides the post even while canonical data remains.
+    set_post_site_removed(pool, data.local_site_id, data.timmy_post.id, true).await?;
+    let after_site_removed = content()
+      .list(pool, None, data.instance.id, data.local_site_id)
+      .await?;
+    assert!(
+      !after_site_removed
+        .iter()
+        .any(|v| matches!(v, PostCommentCombinedView::Post(p) if p.post.id == data.timmy_post.id))
+    );
+    set_post_site_removed(pool, data.local_site_id, data.timmy_post.id, false).await?;
+
+    // Canonical deletion and comment removal are filtered from content lists.
+    Post::update(
+      pool,
+      data.timmy_post_2.id,
+      &PostUpdateForm {
+        deleted: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    Comment::update(
+      pool,
+      data.timmy_comment.id,
+      &CommentUpdateForm {
+        removed: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let after_removed = content()
+      .list(pool, None, data.instance.id, data.local_site_id)
+      .await?;
+    assert_eq!(1, after_removed.len());
+    assert_eq!(data.timmy_post.id, after_removed[0].to_post_view().unwrap().post.id);
+
+    // Missing community presence hides all content from that community.
+    {
+      let conn = &mut get_conn(pool).await?;
+      diesel::delete(community_site::table.find((data.local_site_id, data.timmy_post.community_id)))
+        .execute(conn)
+        .await?;
+    }
+    let after_missing_community = content()
+      .list(pool, None, data.instance.id, data.local_site_id)
+      .await?;
+    assert!(after_missing_community.is_empty());
 
     cleanup(data, pool).await?;
     Ok(())

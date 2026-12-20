@@ -8,10 +8,65 @@ use lemmy_db_schema_file::{
   enums::CommunityFollowerState,
   newtypes::LocalSiteId,
   schema::{
-    community, community_actions, community_ban, instance_actions, local_site, local_user,
-    person_actions, site,
+    comment, comment_site, community, community_actions, community_ban, community_site,
+    instance_actions, local_site, local_user, person_actions, post, post_site, site,
   },
 };
+
+/// Require the community to have a site presence row that is not removed.
+#[diesel::dsl::auto_type]
+pub fn filter_community_site_visible(local_site_id: LocalSiteId) -> _ {
+  diesel::dsl::exists(
+    community_site::table
+      .filter(community_site::local_site_id.eq(local_site_id))
+      .filter(community_site::community_id.eq(community::id))
+      .filter(community_site::removed.eq(false)),
+  )
+}
+
+/// Require the post to have a site presence row that is not removed or ban-removed.
+#[diesel::dsl::auto_type]
+pub fn filter_post_site_visible(local_site_id: LocalSiteId) -> _ {
+  diesel::dsl::exists(
+    post_site::table
+      .filter(post_site::local_site_id.eq(local_site_id))
+      .filter(post_site::post_id.eq(post::id))
+      .filter(post_site::removed.eq(false))
+      .filter(post_site::ban_removed.eq(false)),
+  )
+}
+
+/// Require the comment to have a site presence row that is not removed or ban-removed.
+#[diesel::dsl::auto_type]
+pub fn filter_comment_site_visible(local_site_id: LocalSiteId) -> _ {
+  diesel::dsl::exists(
+    comment_site::table
+      .filter(comment_site::local_site_id.eq(local_site_id))
+      .filter(comment_site::comment_id.eq(comment::id))
+      .filter(comment_site::removed.eq(false))
+      .filter(comment_site::ban_removed.eq(false)),
+  )
+}
+
+/// Exclude deleted or removed posts and their communities.
+#[diesel::dsl::auto_type]
+pub fn filter_post_not_deleted_or_removed() -> _ {
+  post::deleted
+    .eq(false)
+    .and(post::removed.eq(false))
+    .and(community::deleted.eq(false))
+    .and(community::removed.eq(false))
+}
+
+/// Exclude deleted or removed comments and their communities.
+#[diesel::dsl::auto_type]
+pub fn filter_comment_not_deleted_or_removed() -> _ {
+  comment::deleted
+    .eq(false)
+    .and(comment::removed.eq(false))
+    .and(community::deleted.eq(false))
+    .and(community::removed.eq(false))
+}
 
 /// Exclude communities banned on the given site.
 #[diesel::dsl::auto_type]

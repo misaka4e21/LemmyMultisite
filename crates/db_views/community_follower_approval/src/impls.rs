@@ -19,7 +19,7 @@ use lemmy_db_schema_file::{
   InstanceId, PersonId, aliases,
   enums::CommunityFollowerState,
   newtypes::{CommunityId, LocalSiteId},
-  schema::{community, community_actions, person},
+  schema::{community, community_actions, local_user, person},
 };
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
@@ -198,6 +198,42 @@ impl PendingFollowerView {
     .then_some(())
     .ok_or(LemmyErrorType::NotFound.into())
   }
+
+  pub async fn check_private_community_actor_access(
+    pool: &mut DbPool<'_>,
+    person_id: PersonId,
+    community: &Community,
+  ) -> LemmyResult<()> {
+    if community.access_policy != "private" {
+      return Ok(());
+    }
+    let conn = &mut get_conn(pool).await?;
+    let is_accepted = select(exists(
+      community_actions::table
+        .filter(community_actions::community_id.eq(community.id))
+        .filter(community_actions::person_id.eq(person_id))
+        .filter(
+          community_actions::follow_state
+            .eq(CommunityFollowerState::Accepted)
+            .or(community_actions::became_moderator_at.is_not_null()),
+        ),
+    ))
+    .get_result::<bool>(conn)
+    .await?;
+    let is_admin = select(exists(
+      local_user::table
+        .filter(local_user::person_id.eq(person_id))
+        .filter(local_user::local_site_id.nullable().eq(community.origin_local_site_id))
+        .filter(local_user::admin.eq(true)),
+    ))
+    .get_result::<bool>(conn)
+    .await?;
+    if is_accepted || is_admin {
+      Ok(())
+    } else {
+      Err(LemmyErrorType::NotFound.into())
+    }
+  }
   pub async fn check_has_followers_from_instance(
     community_id: CommunityId,
     instance_id: InstanceId,
@@ -241,16 +277,19 @@ mod tests {
   use crate::PendingFollowerView;
   use lemmy_db_schema::{
     assert_length,
+    test_data::TestData,
     source::{
       community::{
-        CommunityActions, CommunityFollowerForm, CommunityInsertForm, CommunityModeratorForm,
+        Community, CommunityActions, CommunityFollowerForm, CommunityInsertForm,
+        CommunityModeratorForm,
       },
       instance::Instance,
-      person::PersonInsertForm,
+      local_user::{LocalUser, LocalUserInsertForm},
+      person::{Person, PersonInsertForm},
     },
     traits::Followable,
   };
-  use lemmy_db_schema_file::enums::CommunityVisibility;
+  use lemmy_db_schema_file::enums::{CommunityFollowerState, CommunityVisibility};
   use lemmy_diesel_utils::{connection::build_db_pool_for_tests, traits::Crud};
   use serial_test::serial;
 
@@ -498,5 +537,99 @@ mod tests {
     Instance::delete(pool, local_instance.id).await?;
     Instance::delete(pool, remote_instance.id).await?;
     Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn private_actor_access_checks_the_user_not_only_the_instance() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = TestData::create(pool).await?;
+    let community = Community::create(
+      pool,
+      &CommunityInsertForm {
+        visibility: Some(CommunityVisibility::Private),
+        origin_local_site_id: Some(data.local_site.id),
+        ..CommunityInsertForm::new(data.instance.id, "private_actor_access".into(), "key".into())
+      },
+    )
+    .await?;
+
+    let remote_instance = Instance::read_or_create(pool, "private-actor-remote.example").await?;
+    let follower = Person::create(
+      pool,
+      &PersonInsertForm::test_form(remote_instance.id, "private_follower"),
+    )
+    .await?;
+    let stranger = Person::create(
+      pool,
+      &PersonInsertForm::test_form(remote_instance.id, "private_stranger"),
+    )
+    .await?;
+    CommunityActions::follow(
+      pool,
+      &CommunityFollowerForm::new(community.id, follower.id, CommunityFollowerState::Accepted),
+    )
+    .await?;
+    assert!(
+      PendingFollowerView::check_private_community_actor_access(pool, follower.id, &community)
+        .await
+        .is_ok()
+    );
+    assert!(
+      PendingFollowerView::check_private_community_actor_access(pool, stranger.id, &community)
+        .await
+        .is_err()
+    );
+
+    let admin_person = Person::create(
+      pool,
+      &PersonInsertForm {
+        origin_local_site_id: Some(data.local_site.id),
+        ..PersonInsertForm::test_form(data.instance.id, "private_actor_admin")
+      },
+    )
+    .await?;
+    LocalUser::create(
+      pool,
+      &LocalUserInsertForm {
+        local_site_id: data.local_site.id,
+        admin: Some(true),
+        ..LocalUserInsertForm::test_form(admin_person.id)
+      },
+      vec![],
+    )
+    .await?;
+    assert!(
+      PendingFollowerView::check_private_community_actor_access(pool, admin_person.id, &community)
+        .await
+        .is_ok()
+    );
+
+    assert!(
+      PendingFollowerView::check_has_followers_from_instance(
+        community.id,
+        remote_instance.id,
+        pool
+      )
+      .await
+      .is_ok()
+    );
+
+    let no_follower_instance =
+      Instance::read_or_create(pool, "private-actor-no-follower.example").await?;
+    assert!(
+      PendingFollowerView::check_has_followers_from_instance(
+        community.id,
+        no_follower_instance.id,
+        pool
+      )
+      .await
+      .is_err()
+    );
+
+    Instance::delete(pool, no_follower_instance.id).await?;
+    Instance::delete(pool, remote_instance.id).await?;
+    data.delete(pool).await
   }
 }

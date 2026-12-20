@@ -107,6 +107,10 @@ impl InstallationAdmin {
     verify(password, &self.password_encrypted).unwrap_or(false)
   }
 
+  pub fn verify_password_or_dummy(password_encrypted: Option<&str>, password: &str) -> bool {
+    crate::impls::password::verify_password_or_dummy(password, password_encrypted)
+  }
+
   pub async fn bootstrap(pool: &mut DbPool<'_>, username: &str, password: &str) -> LemmyResult<()> {
     if Self::read_by_username(pool, username).await?.is_none() {
       Self::create(pool, username, password).await?;
@@ -175,5 +179,25 @@ mod tests {
     InstallationAdmin::delete(pool, boot_admin.id).await?;
     InstallationAdmin::delete(pool, admin.id).await?;
     Ok(())
+  }
+
+  #[test]
+  fn unknown_and_wrong_password_use_the_same_verifier() {
+    let admin = InstallationAdmin {
+      id: 1,
+      username: "admin".into(),
+      password_encrypted: bcrypt::hash("valid-password", DEFAULT_COST).expect("hash"),
+      created_at: Utc::now(),
+      updated_at: None,
+    };
+    assert!(!InstallationAdmin::verify_password_or_dummy(None, "wrong"));
+    assert!(!InstallationAdmin::verify_password_or_dummy(
+      Some(&admin.password_encrypted),
+      "wrong"
+    ));
+    assert!(InstallationAdmin::verify_password_or_dummy(
+      Some(&admin.password_encrypted),
+      "valid-password"
+    ));
   }
 }

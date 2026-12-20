@@ -66,7 +66,7 @@ impl Warn {
     )?;
     let inbox = ActivitySendTargets::to_inbox(recipient.inbox_url.into());
 
-    send_lemmy_activity(&context, warn, &actor, inbox, false).await
+    send_lemmy_activity(&context, warn, &actor, inbox, true).await
   }
 }
 

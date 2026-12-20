@@ -28,8 +28,10 @@ pub async fn delete_multi_community_entry(
 ) -> LemmyResult<Json<SuccessResponse>> {
   check_local_user_banned_or_deleted(&local_user_view)?;
 
+  let local_site_id = local_user_view.local_user.local_site_id;
   let multi = MultiCommunity::read(&mut context.pool(), data.id).await?;
-  check_multi_community_creator(&multi, &local_user_view)?;
+  check_multi_community_creator(&mut context.pool(), &multi, &local_user_view, local_site_id)
+    .await?;
 
   let community = Community::read(&mut context.pool(), data.community_id).await?;
 

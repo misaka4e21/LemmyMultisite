@@ -24,8 +24,8 @@ use lemmy_db_schema_file::{
   InstanceId,
   newtypes::LocalSiteId,
   schema::{
-    federation_allowlist, federation_blocklist, federation_queue_state,
-    installation_instance_denylist, instance, local_site, local_site_rate_limit, site,
+    federation_allowlist, federation_blocklist, installation_instance_denylist, instance,
+    local_site, local_site_rate_limit, site,
   },
 };
 use lemmy_db_views_local_user::LocalUserView;
@@ -202,13 +202,6 @@ impl FederatedInstanceView {
         ),
       )
       .left_join(
-        federation_queue_state::table.on(
-          federation_queue_state::instance_id
-            .eq(instance::id)
-            .and(federation_queue_state::local_site_id.eq(local_site_id)),
-        ),
-      )
-      .left_join(
         installation_instance_denylist::table.on(
           installation_instance_denylist::domain
             .eq(lower(instance::domain))
@@ -255,11 +248,9 @@ impl FederatedInstanceView {
       GetFederatedInstancesKind::Allowed => {
         query.filter(federation_allowlist::instance_id.is_not_null())
       }
-      GetFederatedInstancesKind::Blocked => query.filter(
-        federation_blocklist::instance_id
-          .is_not_null()
-          .or(installation_instance_denylist::id.is_not_null()),
-      ),
+      GetFederatedInstancesKind::Blocked => {
+        query.filter(federation_blocklist::instance_id.is_not_null())
+      }
     };
 
     let mut pq = Self::paginate(query, &data.page_cursor, SortDirection::Desc, pool).await?;
@@ -384,10 +375,6 @@ mod tests {
     let list0 = &list[1];
     assert_eq!(instance0.domain, list0.instance.domain);
     assert_eq!(Some(site), list0.site.clone());
-    assert_eq!(
-      Some(queue_state.fail_count),
-      list0.queue_state.clone().map(|q| q.fail_count)
-    );
     assert_eq!(Some(allow), list0.allowed);
     assert!(list0.blocked.is_none());
 
@@ -395,7 +382,6 @@ mod tests {
     let list1 = &list[0];
     assert_eq!(instance1.domain, list1.instance.domain);
     assert!(list1.site.is_none());
-    assert!(list1.queue_state.is_none());
     assert!(list1.allowed.is_none());
     assert!(list1.blocked.is_none());
 
@@ -420,11 +406,7 @@ mod tests {
       local_site_id,
     )
     .await?;
-    assert!(
-      all
-        .iter()
-        .any(|view| view.instance.id == instance1.id && view.installation_denied.is_some())
-    );
+    assert!(all.iter().any(|view| view.instance.id == instance1.id));
     let linked = FederatedInstanceView::list(
       pool,
       GetFederatedInstances {
@@ -449,11 +431,7 @@ mod tests {
       local_site_id,
     )
     .await?;
-    assert!(
-      blocked
-        .iter()
-        .any(|view| view.instance.id == instance1.id && view.installation_denied.is_some())
-    );
+    assert!(blocked.iter().all(|view| view.instance.id != instance1.id));
     InstallationInstanceDenylist::delete(pool, denied.id).await?;
 
     Instance::delete_all(pool).await?;

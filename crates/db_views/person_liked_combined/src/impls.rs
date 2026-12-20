@@ -1,5 +1,7 @@
 use crate::{LocalUserView, Serialize};
-use diesel::{ExpressionMethods, JoinOnDsl, QueryDsl, SelectableHelper, dsl::not};
+use diesel::{
+  BoolExpressionMethods, ExpressionMethods, JoinOnDsl, QueryDsl, SelectableHelper, dsl::not,
+};
 use diesel_async::RunQueryDsl;
 use i_love_jesus::SortDirection;
 use lemmy_db_schema::{
@@ -9,8 +11,10 @@ use lemmy_db_schema::{
   utils::{
     limit_fetch,
     queries::filters::{
-      filter_home_hidden_followers_accepted, filter_not_banned_community_for_instance,
-      filter_private_or_followed,
+      filter_comment_not_deleted_or_removed, filter_comment_site_visible,
+      filter_community_site_visible, filter_home_hidden_followers_accepted,
+      filter_not_banned_community_for_instance, filter_post_not_deleted_or_removed,
+      filter_post_site_visible, filter_private_or_followed,
     },
   },
 };
@@ -124,11 +128,25 @@ impl PersonLikedCombinedQuery {
   ) -> LemmyResult<PagedResponse<PostCommentCombinedView>> {
     let my_person_id = user.local_user.person_id;
     let local_instance_id = user.person.instance_id;
+    let local_site_id = user.local_user.local_site_id;
 
     let limit = limit_fetch(self.limit, self.no_limit)?;
 
     let mut query = Self::joins(my_person_id, local_instance_id)
       .filter(person_liked_combined::person_id.eq(my_person_id))
+      .filter(filter_community_site_visible(local_site_id))
+      .filter(filter_post_site_visible(local_site_id))
+      .filter(
+        person_liked_combined::comment_id
+          .is_null()
+          .or(filter_comment_site_visible(local_site_id)),
+      )
+      .filter(filter_post_not_deleted_or_removed())
+      .filter(
+        person_liked_combined::comment_id
+          .is_null()
+          .or(filter_comment_not_deleted_or_removed()),
+      )
       .filter(filter_not_banned_community_for_instance(local_instance_id))
       .filter(filter_private_or_followed())
       .filter(filter_home_hidden_followers_accepted())
@@ -189,21 +207,29 @@ impl PersonLikedCombinedQuery {
 #[expect(clippy::indexing_slicing)]
 mod tests {
   use crate::{LocalUserView, impls::PersonLikedCombinedQuery};
+  use diesel::QueryDsl;
+  use diesel_async::RunQueryDsl;
   use lemmy_db_schema::{
     LikeType,
+    impls::presence::{ensure_comment_site, set_post_site_removed},
     source::{
-      comment::{Comment, CommentActions, CommentInsertForm, CommentLikeForm},
+      comment::{
+        Comment, CommentActions, CommentInsertForm, CommentLikeForm, CommentUpdateForm,
+      },
       community::{Community, CommunityInsertForm},
       instance::Instance,
+      local_site::{LocalSite, LocalSiteInsertForm},
       local_user::{LocalUser, LocalUserInsertForm},
       person::{Person, PersonInsertForm},
-      post::{Post, PostActions, PostInsertForm, PostLikeForm},
+      post::{Post, PostActions, PostInsertForm, PostLikeForm, PostUpdateForm},
+      site::{Site, SiteUpsertForm},
     },
     traits::Likeable,
   };
+  use lemmy_db_schema_file::schema::comment_site;
   use lemmy_db_views_post_comment_combined::PostCommentCombinedView;
   use lemmy_diesel_utils::{
-    connection::{DbPool, build_db_pool_for_tests},
+    connection::{DbPool, build_db_pool_for_tests, get_conn},
     traits::Crud,
   };
   use lemmy_utils::error::LemmyResult;
@@ -222,10 +248,24 @@ mod tests {
 
   async fn init_data(pool: &mut DbPool<'_>) -> LemmyResult<Data> {
     let instance = Instance::read_or_create(pool, "my_domain.tld").await?;
+    let site = Site::create(pool, &SiteUpsertForm::new("liked site".into(), instance.id)).await?;
+    let system_person = Person::create(
+      pool,
+      &PersonInsertForm::test_form(instance.id, "liked_system"),
+    )
+    .await?;
+    let local_site = LocalSite::create(
+      pool,
+      &LocalSiteInsertForm::new(site.id, system_person.id, "my_domain.tld".into()),
+    )
+    .await?;
 
     let timmy_form = PersonInsertForm::test_form(instance.id, "timmy_pcv");
     let timmy = Person::create(pool, &timmy_form).await?;
-    let timmy_local_user_form = LocalUserInsertForm::test_form(timmy.id);
+    let timmy_local_user_form = LocalUserInsertForm {
+      local_site_id: local_site.id,
+      ..LocalUserInsertForm::test_form(timmy.id)
+    };
     let timmy_local_user = LocalUser::create(pool, &timmy_local_user_form, vec![]).await?;
     let timmy_view = LocalUserView {
       local_user: timmy_local_user,
@@ -428,5 +468,82 @@ mod tests {
     }
 
     cleanup(data, pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn liked_respects_presence_and_removal() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = init_data(pool).await?;
+    let local_site_id = data.timmy_view.local_user.local_site_id;
+
+    PostActions::like(
+      pool,
+      &PostLikeForm::new(data.timmy_post.id, data.timmy.id, Some(true)),
+    )
+    .await?;
+    CommentActions::like(
+      pool,
+      &CommentLikeForm::new(data.sara_comment_2.id, data.timmy.id, Some(true)),
+    )
+    .await?;
+    let liked = PersonLikedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(2, liked.len());
+
+    set_post_site_removed(pool, local_site_id, data.timmy_post.id, true).await?;
+    let liked = PersonLikedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(1, liked.len());
+    assert!(!liked.iter().any(|v| matches!(v, PostCommentCombinedView::Post(_))));
+    set_post_site_removed(pool, local_site_id, data.timmy_post.id, false).await?;
+
+    {
+      let conn = &mut get_conn(pool).await?;
+      diesel::delete(comment_site::table.find((local_site_id, data.sara_comment_2.id)))
+        .execute(conn)
+        .await?;
+    }
+    let liked = PersonLikedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(1, liked.len());
+    assert!(!liked.iter().any(|v| matches!(v, PostCommentCombinedView::Comment(_))));
+    ensure_comment_site(pool, local_site_id, data.sara_comment_2.id).await?;
+
+    Post::update(
+      pool,
+      data.timmy_post.id,
+      &PostUpdateForm {
+        deleted: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let liked = PersonLikedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert_eq!(1, liked.len());
+    assert!(!liked.iter().any(|v| matches!(v, PostCommentCombinedView::Post(_))));
+
+    Comment::update(
+      pool,
+      data.sara_comment_2.id,
+      &CommentUpdateForm {
+        removed: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let liked = PersonLikedCombinedQuery::default()
+      .list(pool, &data.timmy_view)
+      .await?;
+    assert!(liked.is_empty());
+
+    cleanup(data, pool).await?;
+    Ok(())
   }
 }

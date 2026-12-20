@@ -7,7 +7,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   request::{PictrsResponse, delete_image_alias, register_uploaded_media},
   tenant::TenantContext,
-  utils::{check_community_shared_action, is_admin},
+  utils::{check_community_shared_action, check_local_user_banned_or_deleted, is_admin},
 };
 use lemmy_db_schema::source::{
   community::{Community, CommunityUpdateForm},
@@ -60,10 +60,6 @@ pub async fn upload_image(
   tenant: TenantContext,
 ) -> LemmyResult<Json<UploadImageResponse>> {
   let local_site = tenant.local_site().clone();
-
-  if local_site.image_upload_disabled {
-    return Err(LemmyErrorType::ImageUploadDisabled.into());
-  }
 
   Ok(Json(
     do_upload_image(req, body, Other, &local_user_view, &local_site, &context).await?,
@@ -264,6 +260,7 @@ async fn do_upload_image(
   local_site: &LocalSite,
   context: &Data<LemmyContext>,
 ) -> LemmyResult<UploadImageResponse> {
+  check_image_upload_allowed(local_user_view, local_site)?;
   let pictrs_url = context.settings().pictrs()?.url;
   let image_url = format!("{}image", pictrs_url);
   let hash_prefix = match upload_type {
@@ -444,4 +441,299 @@ async fn do_upload_image(
     image_url,
     filename,
   })
+}
+
+fn check_image_upload_allowed(
+  local_user_view: &LocalUserView,
+  local_site: &LocalSite,
+) -> LemmyResult<()> {
+  check_local_user_banned_or_deleted(local_user_view)?;
+  if local_site.image_upload_disabled {
+    return Err(LemmyErrorType::ImageUploadDisabled.into());
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{
+    check_image_upload_allowed, upload_community_banner, upload_community_icon, upload_image,
+    upload_site_banner, upload_site_icon, upload_user_avatar, upload_user_banner,
+  };
+  use actix_web::{
+    FromRequest,
+    test::TestRequest,
+    web::{Data, Payload, Query},
+  };
+  use diesel::QueryDsl;
+  use diesel_async::RunQueryDsl;
+  use lemmy_api_utils::{context::LemmyContext, tenant::TenantContext};
+  use lemmy_db_schema::{
+    source::{
+      community::{Community, CommunityInsertForm},
+      local_site::{LocalSite, LocalSiteUpdateForm},
+      local_user::{LocalUser, LocalUserInsertForm},
+      person::Person,
+      site::Site,
+    },
+    test_data::TestData,
+  };
+  use lemmy_db_schema_file::{newtypes::CommunityId, schema::{media_object, media_reference}};
+  use lemmy_db_views_community::api::CommunityIdQuery;
+  use lemmy_db_views_local_user::LocalUserView;
+  use lemmy_diesel_utils::{
+    connection::{DbPool, build_db_pool_for_tests, get_conn},
+    traits::Crud,
+  };
+  use lemmy_utils::error::{LemmyErrorType, LemmyResult};
+  use serial_test::serial;
+
+  fn assert_error<T>(result: LemmyResult<T>, expected: &LemmyErrorType) {
+    let err = result.err().expect("request must be rejected");
+    assert_eq!(expected, &err.error_type);
+  }
+
+  async fn empty_payload() -> Payload {
+    let req = TestRequest::default().to_http_request();
+    let mut dev_payload = actix_web::dev::Payload::None;
+    Payload::from_request(&req, &mut dev_payload)
+      .await
+      .expect("empty payload")
+  }
+
+  async fn media_counts(pool: &mut DbPool<'_>) -> LemmyResult<(i64, i64)> {
+    let conn = &mut get_conn(pool).await?;
+    let media = media_object::table.count().get_result::<i64>(conn).await?;
+    let references = media_reference::table
+      .count()
+      .get_result::<i64>(conn)
+      .await?;
+    Ok((media, references))
+  }
+
+  async fn assert_all_image_endpoints_reject(
+    admin: &LocalUserView,
+    community_id: CommunityId,
+    context: &Data<LemmyContext>,
+    tenant: &TenantContext,
+    expected: &LemmyErrorType,
+  ) {
+    let request = || TestRequest::default().to_http_request();
+    assert_error(
+      upload_image(
+        request(),
+        empty_payload().await,
+        admin.clone(),
+        context.clone(),
+        tenant.clone(),
+      )
+      .await,
+      expected,
+    );
+    assert_error(
+      upload_user_avatar(
+        request(),
+        empty_payload().await,
+        admin.clone(),
+        context.clone(),
+        tenant.clone(),
+      )
+      .await,
+      expected,
+    );
+    assert_error(
+      upload_user_banner(
+        request(),
+        empty_payload().await,
+        admin.clone(),
+        context.clone(),
+        tenant.clone(),
+      )
+      .await,
+      expected,
+    );
+    assert_error(
+      upload_community_icon(
+        request(),
+        Query(CommunityIdQuery { id: community_id }),
+        empty_payload().await,
+        admin.clone(),
+        context.clone(),
+        tenant.clone(),
+      )
+      .await,
+      expected,
+    );
+    assert_error(
+      upload_community_banner(
+        request(),
+        Query(CommunityIdQuery { id: community_id }),
+        empty_payload().await,
+        admin.clone(),
+        context.clone(),
+        tenant.clone(),
+      )
+      .await,
+      expected,
+    );
+    assert_error(
+      upload_site_icon(
+        request(),
+        empty_payload().await,
+        admin.clone(),
+        context.clone(),
+        tenant.clone(),
+      )
+      .await,
+      expected,
+    );
+    assert_error(
+      upload_site_banner(
+        request(),
+        empty_payload().await,
+        admin.clone(),
+        context.clone(),
+        tenant.clone(),
+      )
+      .await,
+      expected,
+    );
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn upload_policy_rejects_banned_and_disabled_sites() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = TestData::create(pool).await?;
+    LocalUser::create(
+      pool,
+      &LocalUserInsertForm {
+        local_site_id: data.local_site.id,
+        ..LocalUserInsertForm::test_form(data.person.id)
+      },
+      vec![],
+    )
+    .await?;
+    let user = LocalUserView::read_person(pool, data.person.id).await?;
+
+    let mut disabled_site = data.local_site.clone();
+    disabled_site.image_upload_disabled = true;
+    let err = check_image_upload_allowed(&user, &disabled_site)
+      .err()
+      .expect("disabled uploads must fail");
+    assert_eq!(LemmyErrorType::ImageUploadDisabled, err.error_type);
+
+    let mut banned = user.clone();
+    banned.banned = true;
+    let err = check_image_upload_allowed(&banned, &data.local_site)
+      .err()
+      .expect("banned users must fail");
+    assert_eq!(LemmyErrorType::SiteBan, err.error_type);
+
+    check_image_upload_allowed(&user, &data.local_site)?;
+    data.delete(pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn image_upload_policy_applies_to_every_endpoint() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let pool = &mut base.pool();
+    let data = TestData::create(pool).await?;
+    LocalUser::create(
+      pool,
+      &LocalUserInsertForm {
+        local_site_id: data.local_site.id,
+        admin: Some(true),
+        ..LocalUserInsertForm::test_form(data.person.id)
+      },
+      vec![],
+    )
+    .await?;
+    let admin = LocalUserView::read_person(pool, data.person.id).await?;
+    let community = Community::create(
+      pool,
+      &CommunityInsertForm {
+        local: Some(true),
+        origin_local_site_id: Some(data.local_site.id),
+        ..CommunityInsertForm::new(
+          data.instance.id,
+          "image_upload_policy".into(),
+          "key".into(),
+        )
+      },
+    )
+    .await?;
+    let person_before = Person::read(pool, admin.person.id).await?;
+    let community_before = Community::read(pool, community.id).await?;
+    let site_before = Site::read_from_instance_id(pool, data.instance.id).await?;
+    let media_before = media_counts(pool).await?;
+
+    LocalSite::update(
+      pool,
+      data.local_site.id,
+      &LocalSiteUpdateForm {
+        image_upload_disabled: Some(true),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let tenant = context.tenant().expect("tenant context").as_ref().clone();
+    let web_context = Data::new(context.app_data().clone());
+    assert_all_image_endpoints_reject(
+      &admin,
+      community.id,
+      &web_context,
+      &tenant,
+      &LemmyErrorType::ImageUploadDisabled,
+    )
+    .await;
+
+    LocalSite::update(
+      pool,
+      data.local_site.id,
+      &LocalSiteUpdateForm {
+        image_upload_disabled: Some(false),
+        ..Default::default()
+      },
+    )
+    .await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let tenant = context.tenant().expect("tenant context").as_ref().clone();
+    let web_context = Data::new(context.app_data().clone());
+    let mut banned = admin.clone();
+    banned.banned = true;
+    assert_all_image_endpoints_reject(
+      &banned,
+      community.id,
+      &web_context,
+      &tenant,
+      &LemmyErrorType::SiteBan,
+    )
+    .await;
+    let mut deleted = admin.clone();
+    deleted.person.deleted = true;
+    assert_all_image_endpoints_reject(
+      &deleted,
+      community.id,
+      &web_context,
+      &tenant,
+      &LemmyErrorType::Deleted,
+    )
+    .await;
+
+    let person_after = Person::read(pool, admin.person.id).await?;
+    let community_after = Community::read(pool, community.id).await?;
+    let site_after = Site::read_from_instance_id(pool, data.instance.id).await?;
+    assert_eq!(person_before.avatar, person_after.avatar);
+    assert_eq!(person_before.banner, person_after.banner);
+    assert_eq!(community_before.icon, community_after.icon);
+    assert_eq!(community_before.banner, community_after.banner);
+    assert_eq!(site_before.icon, site_after.icon);
+    assert_eq!(site_before.banner, site_after.banner);
+    assert_eq!(media_before, media_counts(pool).await?);
+    data.delete(pool).await
+  }
 }

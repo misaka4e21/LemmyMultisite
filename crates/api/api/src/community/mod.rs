@@ -5,13 +5,14 @@ use lemmy_api_utils::{
   utils::{check_community_deleted_removed, check_community_not_banned},
 };
 use lemmy_db_schema::{
+  impls::presence::community_site_exists,
   source::community::{Community, CommunityActions, CommunityFollowerForm},
   traits::Followable,
 };
 use lemmy_db_schema_file::enums::CommunityFollowerState;
 use lemmy_db_views_community_moderator::{CommunityModeratorView, CommunityPersonBanView};
 use lemmy_db_views_local_user::LocalUserView;
-use lemmy_utils::error::LemmyResult;
+use lemmy_utils::error::{LemmyErrorType, LemmyResult};
 
 pub mod add_mod;
 pub mod ban;
@@ -32,9 +33,13 @@ pub(super) async fn do_follow_community(
   context: &Data<LemmyContext>,
 ) -> LemmyResult<()> {
   let person_id = local_user_view.person.id;
+  let local_site_id = local_user_view.local_user.local_site_id;
+  if !community_site_exists(&mut context.pool(), local_site_id, community.id).await? {
+    return Err(LemmyErrorType::NotFound.into());
+  }
   check_community_not_banned(
     &mut context.pool(),
-    local_user_view.local_user.local_site_id,
+    local_site_id,
     community.id,
   )
   .await?;

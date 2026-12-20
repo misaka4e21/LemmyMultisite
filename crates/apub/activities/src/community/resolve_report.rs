@@ -52,7 +52,7 @@ impl ResolveReport {
     };
     let inboxes = report_inboxes(object_id, receiver, report_creator, &context).await?;
 
-    send_lemmy_activity(&context, resolve, actor, inboxes, false).await
+    send_lemmy_activity(&context, resolve, actor, inboxes, true).await
   }
 }
 
@@ -112,7 +112,7 @@ impl Activity for ResolveReport {
       let announce = AnnouncableActivities::ResolveReport(self);
       let announce = AnnounceActivity::new(announce.try_into()?, community, None, context)?;
       let inboxes = report_inboxes(object_id, &receiver, &reporter, context).await?;
-      send_lemmy_activity(context, announce, community, inboxes.clone(), false).await?;
+      send_lemmy_activity(context, announce, community, inboxes.clone(), true).await?;
     }
 
     Ok(())

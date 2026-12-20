@@ -315,6 +315,9 @@ pub async fn check_community_user_action(
   pool: &mut DbPool<'_>,
 ) -> LemmyResult<()> {
   check_local_user_banned_or_deleted(local_user_view)?;
+  if !community_site_exists(pool, local_user_view.local_user.local_site_id, community.id).await? {
+    return Err(LemmyErrorType::NotFound.into());
+  }
   check_community_not_banned(pool, local_user_view.local_user.local_site_id, community.id).await?;
   check_community_deleted_removed(community)?;
   CommunityPersonBanView::check(pool, local_user_view.person.id, community.id).await?;
@@ -1163,7 +1166,7 @@ pub async fn local_user_view_from_jwt(
     .await
     .with_lemmy_type(LemmyErrorType::NotLoggedIn)?;
   let local_user_view = LocalUserView::read(&mut context.pool(), local_user_id).await?;
-  check_local_user_deleted(&local_user_view)?;
+  check_local_user_banned_or_deleted(&local_user_view)?;
 
   Ok(local_user_view)
 }

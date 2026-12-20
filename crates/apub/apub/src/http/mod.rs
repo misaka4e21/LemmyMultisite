@@ -233,14 +233,21 @@ async fn check_community_content_fetchable(
       let signing_actor =
         signing_actor::<SiteOrMultiOrCommunityOrUser>(request, None, context).await?;
       if community.local {
-        Ok(
+        if let Either::Right(Either::Left(user)) = &signing_actor {
+          PendingFollowerView::check_private_community_actor_access(
+            &mut context.pool(),
+            user.id,
+            community,
+          )
+          .await
+        } else {
           PendingFollowerView::check_has_followers_from_instance(
             community.id,
             get_instance_id(&signing_actor),
             &mut context.pool(),
           )
-          .await?,
-        )
+          .await
+        }
       } else if let Some(followers_url) = community.followers_url.clone() {
         let mut followers_url = followers_url.inner().clone();
         context.is_valid_ip(&followers_url).await?;
@@ -271,7 +278,20 @@ pub(in crate::http) fn get_instance_id(s: &SiteOrMultiOrCommunityOrUser) -> Inst
 
 #[cfg(test)]
 mod tests {
-  use super::{addresses_only_other_local_site, is_other_local_host};
+  use super::{
+    ActivityQuery, addresses_only_other_local_site, get_activity, is_other_local_host,
+  };
+  use actix_web::web;
+  use chrono::Utc;
+  use lemmy_api_utils::context::LemmyContext;
+  use lemmy_db_schema::{
+    source::activity::{SentActivity, SentActivityForm},
+    test_data::TestData,
+  };
+  use lemmy_db_schema_file::enums::ActorType;
+  use lemmy_utils::error::LemmyResult;
+  use serde_json::json;
+  use serial_test::serial;
   use url::Url;
 
   fn hosts() -> Vec<String> {
@@ -310,5 +330,85 @@ mod tests {
       "a.example",
       &hosts()
     ));
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn sensitive_activity_is_not_publicly_fetchable() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let data = TestData::create(&mut base.pool()).await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let base_url = context.protocol_and_hostname();
+    let suffix = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let actor_apub_id: lemmy_diesel_utils::dburl::DbUrl =
+      Url::parse(&format!("{base_url}/u/actor"))?.into();
+
+    let sensitive_id = format!("warn-{suffix}");
+    SentActivity::create(
+      &mut context.pool(),
+      SentActivityForm {
+        ap_id: Url::parse(&format!("{base_url}/activities/warn/{sensitive_id}"))?.into(),
+        data: json!({"type": "Warn", "summary": "private reason"}),
+        sensitive: true,
+        send_inboxes: vec![],
+        send_all_instances: false,
+        send_community_followers_of: None,
+        actor_type: ActorType::Person,
+        actor_apub_id: actor_apub_id.clone(),
+        local_site_id: data.local_site.id,
+      },
+    )
+    .await?;
+    let denied = get_activity(
+      web::Path::from(ActivityQuery {
+        type_: "warn".into(),
+        id: sensitive_id,
+      }),
+      context.clone(),
+    )
+    .await?;
+    assert_eq!(403, denied.status());
+
+    for (activity_type, body) in [
+      ("create", json!({"type": "Create", "object": {"type": "Page"}})),
+      ("update", json!({"type": "Update", "object": {"type": "Page"}})),
+      ("follow", json!({"type": "Follow", "object": {"type": "Group"}})),
+      (
+        "announce",
+        json!({"type": "Announce", "object": {"type": "Create"}}),
+      ),
+    ] {
+      let public_id = format!("{activity_type}-{suffix}");
+      SentActivity::create(
+        &mut context.pool(),
+        SentActivityForm {
+          ap_id: Url::parse(&format!(
+            "{base_url}/activities/{activity_type}/{public_id}"
+          ))?
+          .into(),
+          data: body,
+          sensitive: false,
+          send_inboxes: vec![],
+          send_all_instances: false,
+          send_community_followers_of: None,
+          actor_type: ActorType::Person,
+          actor_apub_id: actor_apub_id.clone(),
+          local_site_id: data.local_site.id,
+        },
+      )
+      .await?;
+      let allowed = get_activity(
+        web::Path::from(ActivityQuery {
+          type_: activity_type.into(),
+          id: public_id,
+        }),
+        context.clone(),
+      )
+      .await?;
+      assert_eq!(200, allowed.status());
+    }
+
+    data.delete(&mut context.pool()).await?;
+    Ok(())
   }
 }

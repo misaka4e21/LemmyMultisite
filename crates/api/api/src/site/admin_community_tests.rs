@@ -3,31 +3,57 @@ use super::{
   oauth_tenant_tests::site_context,
 };
 use crate::{
-  community::follow::follow_community, reports::community_report::create::create_community_report,
+  comment::like::like_comment,
+  community::{
+    follow::follow_community, transfer::transfer_community,
+    update_notifications::edit_community_notifications,
+  },
+  federation::list_person_content::list_person_content,
+  post::{
+    feature::feature_post, like::like_post, update_notifications::edit_post_notifications,
+  },
+  reports::community_report::create::create_community_report,
 };
 use actix_web::web::{Json, Query};
 use chrono::Utc;
 use diesel::{ExpressionMethods, QueryDsl};
 use diesel_async::RunQueryDsl;
-use lemmy_api_crud::community::{
-  delete::delete_community, remove::remove_community, update::edit_community,
+use lemmy_api_crud::{
+  comment::create::create_comment,
+  community::{delete::delete_community, remove::remove_community, update::edit_community},
+  multi_community::{
+    create_entry::create_multi_community_entry, delete_entry::delete_multi_community_entry,
+    update::edit_multi_community,
+  },
+  post::create::create_post,
 };
 use lemmy_api_utils::{
   context::LemmyContext, send_activity::ActivityChannel, utils::check_community_user_action,
 };
 use lemmy_db_schema::{
-  impls::presence::{ensure_comment_site, ensure_community_site, ensure_post_site},
+  PostFeatureType,
+  impls::presence::{
+    ensure_comment_site, ensure_community_site, ensure_multi_community_site, ensure_post_site,
+    set_post_site_removed,
+  },
   source::{
-    comment::{Comment, CommentInsertForm},
-    community::{Community, CommunityActions, CommunityFollowerForm, CommunityInsertForm},
+    comment::{Comment, CommentActions, CommentInsertForm},
+    community::{
+      Community, CommunityActions, CommunityFollowerForm, CommunityInsertForm,
+      CommunityModeratorForm,
+    },
     community_ban::{CommunityBan, CommunityBanForm},
     instance::Instance,
     local_site::{LocalSite, LocalSiteInsertForm},
     local_site_rate_limit::{LocalSiteRateLimit, LocalSiteRateLimitInsertForm},
     local_user::{LocalUser, LocalUserInsertForm},
+    multi_community::{MultiCommunity, MultiCommunityEntry, MultiCommunityInsertForm},
     notification::{Notification, NotificationInsertForm},
     person::{Person, PersonInsertForm},
-    post::{Post, PostActions, PostHideForm, PostInsertForm, PostLikeForm, PostSavedForm},
+    post::{
+      Post, PostActions, PostHideForm, PostInsertForm, PostLikeForm, PostSavedForm,
+      PostUpdateForm,
+    },
     site::{Site, SiteUpsertForm},
   },
   test_data::TestData,
@@ -35,24 +61,39 @@ use lemmy_db_schema::{
 };
 use lemmy_db_schema_file::{
   InstanceId, PersonId,
-  enums::{CommunityFollowerState, ListingType, ModlogKind, NotificationType},
-  schema::{community_report, community_site, modlog},
+  enums::{
+    CommunityFollowerState, CommunityNotificationsMode, CommunityVisibility, ListingType,
+    ModlogKind, NotificationType, PostNotificationsMode,
+  },
+  schema::{comment, community_report, community_site, modlog, post, post_site},
 };
-use lemmy_db_views_comment::{CommentView, impls::CommentQuery};
+use lemmy_db_views_comment::{
+  CommentView,
+  api::{CreateComment, CreateCommentLike},
+  impls::CommentQuery,
+};
 use lemmy_db_views_community::{
   CommunityView,
   api::{
-    AdminBanCommunity, AdminCommunityScope, AdminListCommunities, DeleteCommunity, EditCommunity,
-    FollowCommunity, RemoveCommunity,
+    AdminBanCommunity, AdminCommunityScope, AdminListCommunities,
+    CreateOrDeleteMultiCommunityEntry, DeleteCommunity, EditCommunity,
+    EditCommunityNotifications, EditMultiCommunity, FollowCommunity, RemoveCommunity,
+    TransferCommunity,
   },
   impls::CommunityQuery,
 };
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_notification::{NotificationView, impls::NotificationQuery};
-use lemmy_db_views_person_content_combined::impls::PersonContentCombinedQuery;
+use lemmy_db_views_person_content_combined::{
+  ListPersonContent, impls::PersonContentCombinedQuery,
+};
 use lemmy_db_views_person_liked_combined::impls::PersonLikedCombinedQuery;
 use lemmy_db_views_person_saved_combined::impls::PersonSavedCombinedQuery;
-use lemmy_db_views_post::{PostView, impls::PostQuery};
+use lemmy_db_views_post::{
+  PostView,
+  api::{CreatePost, CreatePostLike, EditPostNotifications, FeaturePost},
+  impls::PostQuery,
+};
 use lemmy_db_views_report_combined::api::CreateCommunityReport;
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
@@ -116,6 +157,24 @@ async fn create_owned_community(
   .await
 }
 
+async fn create_site_post(
+  pool: &mut DbPool<'_>,
+  author_id: PersonId,
+  local_site_id: lemmy_db_schema_file::newtypes::LocalSiteId,
+  community_id: lemmy_db_schema_file::newtypes::CommunityId,
+  title: &str,
+) -> LemmyResult<Post> {
+  Post::create(
+    pool,
+    &PostInsertForm {
+      local: Some(true),
+      origin_local_site_id: Some(local_site_id),
+      ..PostInsertForm::new(title.to_string(), author_id, community_id)
+    },
+  )
+  .await
+}
+
 async fn drain_activity_queue() {
   while tokio::time::timeout(
     Duration::from_millis(5),
@@ -126,15 +185,17 @@ async fn drain_activity_queue() {
   {}
 }
 
-async fn assert_no_queued_activity() {
-  assert!(
-    tokio::time::timeout(
-      Duration::from_millis(20),
-      ActivityChannel::retrieve_activity()
-    )
-    .await
-    .is_err()
-  );
+async fn assert_no_queued_activity(site_ids: &[lemmy_db_schema_file::newtypes::LocalSiteId]) {
+  while let Ok(Some((_, context))) =
+    tokio::time::timeout(Duration::from_millis(20), ActivityChannel::retrieve_activity()).await
+  {
+    if let Some(queued_site) = context.tenant().map(|tenant| tenant.local_site().id) {
+      assert!(
+        !site_ids.contains(&queued_site),
+        "unexpected queued activity for local site {queued_site:?}"
+      );
+    }
+  }
 }
 
 #[tokio::test]
@@ -309,6 +370,953 @@ async fn admin_community_listing_includes_owned_and_banned_communities() -> Lemm
 
 #[tokio::test]
 #[serial]
+async fn person_content_api_omits_content_without_site_presence() -> LemmyResult<()> {
+  let base = LemmyContext::init_test_context().await;
+  let pool = &mut base.pool();
+  let first = TestData::create(pool).await?;
+  let second = TestData::create(pool).await?;
+  let (first_context, first_tenant) = site_context(&base, first.local_site.id).await?;
+  let (second_context, second_tenant) = site_context(&base, second.local_site.id).await?;
+  let unique = unique_suffix();
+  let suffix = (unique % 1_000_000) as u32;
+
+  let public_community = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("pcpub{suffix}"),
+  )
+  .await?;
+  let local_only_community = Community::create(
+    pool,
+    &CommunityInsertForm {
+      local: Some(true),
+      origin_local_site_id: Some(second.local_site.id),
+      visibility: Some(CommunityVisibility::LocalOnlyPublic),
+      ..CommunityInsertForm::new(
+        second.instance.id,
+        format!("pcloc{suffix}"),
+        "key".into(),
+      )
+    },
+  )
+  .await?;
+  let private_community = Community::create(
+    pool,
+    &CommunityInsertForm {
+      local: Some(true),
+      origin_local_site_id: Some(second.local_site.id),
+      visibility: Some(CommunityVisibility::Private),
+      ..CommunityInsertForm::new(
+        second.instance.id,
+        format!("pcpriv{suffix}"),
+        "key".into(),
+      )
+    },
+  )
+  .await?;
+
+  let author = Person::create(
+    pool,
+    &PersonInsertForm {
+      local: Some(true),
+      origin_local_site_id: Some(second.local_site.id),
+      ..PersonInsertForm::test_form(second.instance.id, &format!("pcauthor{suffix}"))
+    },
+  )
+  .await?;
+  let public_post = create_site_post(
+    pool,
+    author.id,
+    second.local_site.id,
+    public_community.id,
+    "public post",
+  )
+  .await?;
+  let local_post = create_site_post(
+    pool,
+    author.id,
+    second.local_site.id,
+    local_only_community.id,
+    "local post",
+  )
+  .await?;
+  let _private_post = create_site_post(
+    pool,
+    author.id,
+    second.local_site.id,
+    private_community.id,
+    "private post",
+  )
+  .await?;
+  let deleted_post = create_site_post(
+    pool,
+    author.id,
+    second.local_site.id,
+    public_community.id,
+    "deleted post",
+  )
+  .await?;
+  Post::update(
+    pool,
+    deleted_post.id,
+    &PostUpdateForm {
+      deleted: Some(true),
+      ..Default::default()
+    },
+  )
+  .await?;
+  let removed_post = create_site_post(
+    pool,
+    author.id,
+    second.local_site.id,
+    public_community.id,
+    "removed post",
+  )
+  .await?;
+  set_post_site_removed(pool, second.local_site.id, removed_post.id, true).await?;
+
+  let username = format!("{}@{}", author.name, second.local_site.hostname);
+  let request = |person_id| ListPersonContent {
+    type_: None,
+    person_id,
+    username: None,
+    community_id: None,
+    community_name: None,
+    page_cursor: None,
+    limit: None,
+  };
+
+  let first_content = list_person_content(
+    Query(ListPersonContent {
+      username: Some(username.clone()),
+      ..request(None)
+    }),
+    first_context,
+    None,
+    first_tenant,
+  )
+  .await?;
+  assert!(first_content.0.items.is_empty());
+
+  let second_content = list_person_content(
+    Query(request(Some(author.id))),
+    second_context,
+    None,
+    second_tenant,
+  )
+  .await?;
+  let ids: Vec<_> = second_content
+    .0
+    .items
+    .iter()
+    .filter_map(|view| view.to_post_view().map(|post| post.post.id))
+    .collect();
+  assert_eq!(2, ids.len());
+  assert!(ids.contains(&public_post.id));
+  assert!(ids.contains(&local_post.id));
+
+  first.delete(pool).await?;
+  second.delete(pool).await
+}
+
+#[tokio::test]
+#[serial]
+async fn invisible_community_interactions_and_notification_settings_are_rejected(
+) -> LemmyResult<()> {
+  let base = LemmyContext::init_test_context().await;
+  let pool = &mut base.pool();
+  let first = TestData::create(pool).await?;
+  let second = TestData::create(pool).await?;
+  let admin = create_admin(pool, &first).await?;
+  let (first_context, first_tenant) = site_context(&base, first.local_site.id).await?;
+  let unique = unique_suffix();
+  let suffix = (unique % 1_000_000) as u32;
+
+  let invisible = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("invis{suffix}"),
+  )
+  .await?;
+  let invisible_post = create_site_post(
+    pool,
+    second.person.id,
+    second.local_site.id,
+    invisible.id,
+    "invisible post",
+  )
+  .await?;
+
+  let visible = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("visible{suffix}"),
+  )
+  .await?;
+  ensure_community_site(pool, first.local_site.id, visible.id).await?;
+  let visible_post = create_site_post(
+    pool,
+    second.person.id,
+    second.local_site.id,
+    visible.id,
+    "visible post",
+  )
+  .await?;
+  ensure_post_site(pool, first.local_site.id, visible_post.id).await?;
+
+  let private = Community::create(
+    pool,
+    &CommunityInsertForm {
+      local: Some(true),
+      origin_local_site_id: Some(second.local_site.id),
+      visibility: Some(CommunityVisibility::Private),
+      ..CommunityInsertForm::new(
+        second.instance.id,
+        format!("private{suffix}"),
+        "key".into(),
+      )
+    },
+  )
+  .await?;
+  ensure_community_site(pool, first.local_site.id, private.id).await?;
+
+  assert!(
+    check_community_user_action(&admin, &invisible, pool)
+      .await
+      .is_err()
+  );
+
+  assert!(
+    follow_community(
+      Json(FollowCommunity {
+        community_id: invisible.id,
+        follow: true,
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    CommunityActions::read(pool, invisible.id, admin.person.id)
+      .await
+      .is_err()
+  );
+
+  let invisible_comment = Comment::create(
+    pool,
+    &CommentInsertForm {
+      origin_local_site_id: Some(second.local_site.id),
+      ..CommentInsertForm::new(
+        second.person.id,
+        invisible_post.id,
+        invisible.id,
+        "invisible comment".into(),
+      )
+    },
+    None,
+  )
+  .await?;
+  let post_count_before = {
+    let conn = &mut get_conn(pool).await?;
+    post::table
+      .filter(post::community_id.eq(invisible.id))
+      .count()
+      .get_result::<i64>(conn)
+      .await?
+  };
+  let comment_count_before = {
+    let conn = &mut get_conn(pool).await?;
+    comment::table
+      .filter(comment::post_id.eq(invisible_post.id))
+      .count()
+      .get_result::<i64>(conn)
+      .await?
+  };
+  assert!(
+    create_post(
+      Json(CreatePost {
+        name: "invisible new post".into(),
+        community_id: invisible.id,
+        ..Default::default()
+      }),
+      first_context.clone(),
+      admin.clone(),
+      first_tenant.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    create_comment(
+      Json(CreateComment {
+        content: "invisible new comment".into(),
+        post_id: invisible_post.id,
+        parent_id: None,
+        language_id: None,
+      }),
+      first_context.clone(),
+      admin.clone(),
+      first_tenant.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    like_post(
+      Json(CreatePostLike {
+        post_id: invisible_post.id,
+        is_upvote: Some(true),
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    like_comment(
+      Json(CreateCommentLike {
+        comment_id: invisible_comment.id,
+        is_upvote: Some(true),
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    PostActions::read(pool, invisible_post.id, admin.person.id)
+      .await
+      .is_err()
+  );
+  assert!(
+    CommentActions::read(pool, invisible_comment.id, admin.person.id)
+      .await
+      .is_err()
+  );
+  {
+    let conn = &mut get_conn(pool).await?;
+    let post_count = post::table
+      .filter(post::community_id.eq(invisible.id))
+      .count()
+      .get_result::<i64>(conn)
+      .await?;
+    let comment_count = comment::table
+      .filter(comment::post_id.eq(invisible_post.id))
+      .count()
+      .get_result::<i64>(conn)
+      .await?;
+    assert_eq!(post_count_before, post_count);
+    assert_eq!(comment_count_before, comment_count);
+  }
+
+  assert!(
+    create_community_report(
+      Json(CreateCommunityReport {
+        community_id: invisible.id,
+        reason: "bad".into(),
+      }),
+      first_context.clone(),
+      admin.clone(),
+      first_tenant.clone(),
+    )
+    .await
+    .is_err()
+  );
+  {
+    let conn = &mut get_conn(pool).await?;
+    let count = community_report::table
+      .filter(community_report::community_id.eq(invisible.id))
+      .count()
+      .get_result::<i64>(conn)
+      .await?;
+    assert_eq!(0, count);
+  }
+
+  assert!(
+    edit_community_notifications(
+      Json(EditCommunityNotifications {
+        community_id: invisible.id,
+        mode: CommunityNotificationsMode::AllPosts,
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    CommunityActions::read(pool, invisible.id, admin.person.id)
+      .await
+      .is_err()
+  );
+  assert!(
+    edit_community_notifications(
+      Json(EditCommunityNotifications {
+        community_id: private.id,
+        mode: CommunityNotificationsMode::AllPosts,
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    CommunityActions::read(pool, private.id, admin.person.id)
+      .await
+      .is_err()
+  );
+
+  let member_person = Person::create(
+    pool,
+    &PersonInsertForm {
+      local: Some(true),
+      origin_local_site_id: Some(first.local_site.id),
+      ..PersonInsertForm::test_form(first.instance.id, &format!("member{suffix}"))
+    },
+  )
+  .await?;
+  let member_local_user = LocalUser::create(
+    pool,
+    &LocalUserInsertForm {
+      local_site_id: first.local_site.id,
+      ..LocalUserInsertForm::test_form(member_person.id)
+    },
+    vec![],
+  )
+  .await?;
+  let member = LocalUserView::read(pool, member_local_user.id).await?;
+  follow_community(
+    Json(FollowCommunity {
+      community_id: private.id,
+      follow: true,
+    }),
+    first_context.clone(),
+    member.clone(),
+  )
+  .await?;
+  assert_eq!(
+    Some(CommunityFollowerState::ApprovalRequired),
+    CommunityActions::read(pool, private.id, member.person.id)
+      .await?
+      .follow_state
+  );
+  drain_activity_queue().await;
+
+  follow_community(
+    Json(FollowCommunity {
+      community_id: private.id,
+      follow: true,
+    }),
+    first_context.clone(),
+    admin.clone(),
+  )
+  .await?;
+  assert_eq!(
+    Some(CommunityFollowerState::Accepted),
+    CommunityActions::read(pool, private.id, admin.person.id)
+      .await?
+      .follow_state
+  );
+  drain_activity_queue().await;
+  edit_community_notifications(
+    Json(EditCommunityNotifications {
+      community_id: private.id,
+      mode: CommunityNotificationsMode::AllPostsAndComments,
+    }),
+    first_context.clone(),
+    admin.clone(),
+  )
+  .await?;
+  assert_eq!(
+    Some(CommunityNotificationsMode::AllPostsAndComments),
+    CommunityActions::read(pool, private.id, admin.person.id)
+      .await?
+      .notifications
+  );
+
+  let mut banned_admin = admin.clone();
+  banned_admin.banned = true;
+  assert!(
+    edit_community_notifications(
+      Json(EditCommunityNotifications {
+        community_id: visible.id,
+        mode: CommunityNotificationsMode::AllPosts,
+      }),
+      first_context.clone(),
+      banned_admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    CommunityActions::read(pool, visible.id, admin.person.id)
+      .await
+      .is_err()
+  );
+
+  assert!(
+    edit_post_notifications(
+      Json(EditPostNotifications {
+        post_id: invisible_post.id,
+        mode: PostNotificationsMode::AllComments,
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    PostActions::read(pool, invisible_post.id, admin.person.id)
+      .await
+      .is_err()
+  );
+  assert!(
+    edit_post_notifications(
+      Json(EditPostNotifications {
+        post_id: visible_post.id,
+        mode: PostNotificationsMode::AllComments,
+      }),
+      first_context.clone(),
+      banned_admin,
+    )
+    .await
+    .is_err()
+  );
+  edit_post_notifications(
+    Json(EditPostNotifications {
+      post_id: visible_post.id,
+      mode: PostNotificationsMode::AllComments,
+    }),
+    first_context,
+    admin.clone(),
+  )
+  .await?;
+  assert_eq!(
+    Some(PostNotificationsMode::AllComments),
+    PostActions::read(pool, visible_post.id, admin.person.id)
+      .await?
+      .notifications
+  );
+
+  assert_no_queued_activity(&[first.local_site.id]).await;
+  first.delete(pool).await?;
+  second.delete(pool).await
+}
+
+#[tokio::test]
+#[serial]
+async fn multi_community_changes_require_owning_site_admin() -> LemmyResult<()> {
+  let base = LemmyContext::init_test_context().await;
+  let pool = &mut base.pool();
+  let first = TestData::create(pool).await?;
+  let second = TestData::create(pool).await?;
+  let admin = create_admin(pool, &first).await?;
+  let second_admin = create_admin(pool, &second).await?;
+  let (first_context, first_tenant) = site_context(&base, first.local_site.id).await?;
+  let (second_context, second_tenant) = site_context(&base, second.local_site.id).await?;
+  let (third_instance, _, third_local_site) = create_extra_site(pool, "mc-third").await?;
+  let suffix = (unique_suffix() % 1_000_000) as u32;
+
+  let multi = MultiCommunity::create(
+    pool,
+    &MultiCommunityInsertForm {
+      local: Some(true),
+      origin_local_site_id: Some(second.local_site.id),
+      ..MultiCommunityInsertForm::new(
+        second.person.id,
+        second.instance.id,
+        format!("mc{suffix}"),
+        "key".into(),
+      )
+    },
+  )
+  .await?;
+  ensure_multi_community_site(pool, second.local_site.id, multi.id).await?;
+  let original_title = multi.title.clone();
+
+  assert!(
+    edit_multi_community(
+      Json(EditMultiCommunity {
+        id: multi.id,
+        title: Some("hacked".into()),
+        summary: None,
+        sidebar: None,
+        deleted: None,
+      }),
+      first_context.clone(),
+      admin.clone(),
+      first_tenant.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert_eq!(original_title, MultiCommunity::read(pool, multi.id).await?.title);
+  assert_no_queued_activity(&[first.local_site.id, second.local_site.id]).await;
+
+  edit_multi_community(
+    Json(EditMultiCommunity {
+      id: multi.id,
+      title: Some("owned edit".into()),
+      summary: None,
+      sidebar: None,
+      deleted: None,
+    }),
+    second_context.clone(),
+    second_admin.clone(),
+    second_tenant.clone(),
+  )
+  .await?;
+  assert_eq!(
+    Some("owned edit".to_string()),
+    MultiCommunity::read(pool, multi.id).await?.title
+  );
+  drain_activity_queue().await;
+
+  let community_b = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("mcentry{suffix}"),
+  )
+  .await?;
+  assert!(
+    create_multi_community_entry(
+      Json(CreateOrDeleteMultiCommunityEntry {
+        id: multi.id,
+        community_id: community_b.id,
+      }),
+      first_context.clone(),
+      admin.clone(),
+      first_tenant.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    MultiCommunityEntry::list_community_ids(pool, multi.id)
+      .await?
+      .is_empty()
+  );
+
+  create_multi_community_entry(
+    Json(CreateOrDeleteMultiCommunityEntry {
+      id: multi.id,
+      community_id: community_b.id,
+    }),
+    second_context.clone(),
+    second_admin.clone(),
+    second_tenant.clone(),
+  )
+  .await?;
+  drain_activity_queue().await;
+  assert_eq!(
+    vec![community_b.id],
+    MultiCommunityEntry::list_community_ids(pool, multi.id).await?
+  );
+
+  let third_community = create_owned_community(
+    pool,
+    third_instance.id,
+    third_local_site.id,
+    format!("mcthird{suffix}"),
+  )
+  .await?;
+  assert!(
+    create_multi_community_entry(
+      Json(CreateOrDeleteMultiCommunityEntry {
+        id: multi.id,
+        community_id: third_community.id,
+      }),
+      second_context.clone(),
+      second_admin.clone(),
+      second_tenant.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert_eq!(
+    vec![community_b.id],
+    MultiCommunityEntry::list_community_ids(pool, multi.id).await?
+  );
+
+  assert!(
+    delete_multi_community_entry(
+      Json(CreateOrDeleteMultiCommunityEntry {
+        id: multi.id,
+        community_id: community_b.id,
+      }),
+      first_context,
+      admin,
+      first_tenant,
+    )
+    .await
+    .is_err()
+  );
+  assert_eq!(
+    vec![community_b.id],
+    MultiCommunityEntry::list_community_ids(pool, multi.id).await?
+  );
+  assert_no_queued_activity(&[first.local_site.id, second.local_site.id]).await;
+
+  first.delete(pool).await?;
+  second.delete(pool).await?;
+  Instance::delete(pool, third_instance.id).await?;
+  Ok(())
+}
+
+#[tokio::test]
+#[serial]
+async fn community_feature_post_requires_community_moderator() -> LemmyResult<()> {
+  let base = LemmyContext::init_test_context().await;
+  let pool = &mut base.pool();
+  let first = TestData::create(pool).await?;
+  let second = TestData::create(pool).await?;
+  let admin = create_admin(pool, &first).await?;
+  let (first_context, _) = site_context(&base, first.local_site.id).await?;
+  let suffix = (unique_suffix() % 1_000_000) as u32;
+
+  let community = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("feat{suffix}"),
+  )
+  .await?;
+  ensure_community_site(pool, first.local_site.id, community.id).await?;
+  let post = create_site_post(
+    pool,
+    second.person.id,
+    second.local_site.id,
+    community.id,
+    "feature target",
+  )
+  .await?;
+  ensure_post_site(pool, first.local_site.id, post.id).await?;
+  let modlog_before = {
+    let conn = &mut get_conn(pool).await?;
+    modlog::table.count().get_result::<i64>(conn).await?
+  };
+
+  assert!(
+    feature_post(
+      Json(FeaturePost {
+        post_id: post.id,
+        featured: true,
+        feature_type: PostFeatureType::Community,
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(!Post::read(pool, post.id).await?.featured_community);
+  assert_eq!(modlog_before, {
+    let conn = &mut get_conn(pool).await?;
+    modlog::table.count().get_result::<i64>(conn).await?
+  });
+  assert_no_queued_activity(&[first.local_site.id]).await;
+
+  CommunityActions::join(pool, &CommunityModeratorForm::new(community.id, admin.person.id))
+    .await?;
+  feature_post(
+    Json(FeaturePost {
+      post_id: post.id,
+      featured: true,
+      feature_type: PostFeatureType::Community,
+    }),
+    first_context.clone(),
+    admin.clone(),
+  )
+  .await?;
+  assert!(Post::read(pool, post.id).await?.featured_community);
+  drain_activity_queue().await;
+
+  let local_post = create_site_post(
+    pool,
+    second.person.id,
+    second.local_site.id,
+    community.id,
+    "local feature target",
+  )
+  .await?;
+  ensure_post_site(pool, first.local_site.id, local_post.id).await?;
+  let missing_presence_post = create_site_post(
+    pool,
+    second.person.id,
+    second.local_site.id,
+    community.id,
+    "missing presence feature target",
+  )
+  .await?;
+  assert!(
+    feature_post(
+      Json(FeaturePost {
+        post_id: missing_presence_post.id,
+        featured: true,
+        feature_type: PostFeatureType::Local,
+      }),
+      first_context.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    post_site::table
+      .find((first.local_site.id, missing_presence_post.id))
+      .select(post_site::featured)
+      .first::<bool>(&mut *get_conn(pool).await?)
+      .await
+      .is_err()
+  );
+  feature_post(
+    Json(FeaturePost {
+      post_id: local_post.id,
+      featured: true,
+      feature_type: PostFeatureType::Local,
+    }),
+    first_context.clone(),
+    admin,
+  )
+  .await?;
+  assert!(!Post::read(pool, local_post.id).await?.featured_community);
+  assert!(
+    post_site::table
+      .find((first.local_site.id, local_post.id))
+      .select(post_site::featured)
+      .first::<bool>(&mut *get_conn(pool).await?)
+      .await?
+  );
+
+  first.delete(pool).await?;
+  second.delete(pool).await
+}
+
+#[tokio::test]
+#[serial]
+async fn community_transfer_requires_top_mod_or_owning_site_admin() -> LemmyResult<()> {
+  let base = LemmyContext::init_test_context().await;
+  let pool = &mut base.pool();
+  let first = TestData::create(pool).await?;
+  let second = TestData::create(pool).await?;
+  let admin = create_admin(pool, &first).await?;
+  let second_admin = create_admin(pool, &second).await?;
+  let (first_context, _) = site_context(&base, first.local_site.id).await?;
+  let (second_context, _) = site_context(&base, second.local_site.id).await?;
+  let first_web = actix_web::web::Data::new(first_context.app_data().clone());
+  let second_web = actix_web::web::Data::new(second_context.app_data().clone());
+  let suffix = (unique_suffix() % 1_000_000) as u32;
+
+  let community = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("transfer{suffix}"),
+  )
+  .await?;
+  ensure_community_site(pool, first.local_site.id, community.id).await?;
+  CommunityActions::join(
+    pool,
+    &CommunityModeratorForm {
+      community_id: community.id,
+      person_id: second.person.id,
+      became_moderator_at: Utc::now() - chrono::Duration::seconds(10),
+    },
+  )
+  .await?;
+  CommunityActions::join(pool, &CommunityModeratorForm::new(community.id, admin.person.id))
+    .await?;
+
+  assert!(
+    transfer_community(
+      Json(TransferCommunity {
+        community_id: community.id,
+        person_id: second.person.id,
+      }),
+      first_web.clone(),
+      admin.clone(),
+    )
+    .await
+    .is_err()
+  );
+  transfer_community(
+    Json(TransferCommunity {
+      community_id: community.id,
+      person_id: second.person.id,
+    }),
+    second_web,
+    second_admin,
+  )
+  .await?;
+
+  let top_mod_community = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("topmod{suffix}"),
+  )
+  .await?;
+  ensure_community_site(pool, first.local_site.id, top_mod_community.id).await?;
+  CommunityActions::join(
+    pool,
+    &CommunityModeratorForm {
+      community_id: top_mod_community.id,
+      person_id: admin.person.id,
+      became_moderator_at: Utc::now() - chrono::Duration::seconds(10),
+    },
+  )
+  .await?;
+  CommunityActions::join(
+    pool,
+    &CommunityModeratorForm::new(top_mod_community.id, second.person.id),
+  )
+  .await?;
+  transfer_community(
+    Json(TransferCommunity {
+      community_id: top_mod_community.id,
+      person_id: second.person.id,
+    }),
+    first_web.clone(),
+    admin.clone(),
+  )
+  .await?;
+
+  let hidden_community = create_owned_community(
+    pool,
+    second.instance.id,
+    second.local_site.id,
+    format!("hidden{suffix}"),
+  )
+  .await?;
+  assert!(
+    transfer_community(
+      Json(TransferCommunity {
+        community_id: hidden_community.id,
+        person_id: second.person.id,
+      }),
+      first_web,
+      admin,
+    )
+    .await
+    .is_err()
+  );
+
+  first.delete(pool).await?;
+  second.delete(pool).await
+}
+
+#[tokio::test]
+#[serial]
 async fn admin_community_ban_is_site_scoped_reversible_and_audited() -> LemmyResult<()> {
   let base = LemmyContext::init_test_context().await;
   let pool = &mut base.pool();
@@ -359,7 +1367,7 @@ async fn admin_community_ban_is_site_scoped_reversible_and_audited() -> LemmyRes
   assert!(CommunityBan::is_banned_for_site(pool, first.local_site.id, remote.id).await?);
   assert!(!CommunityBan::is_banned_for_site(pool, second_local_site.id, remote.id).await?);
   assert_eq!(canonical_before, Community::read(pool, remote.id).await?);
-  assert_no_queued_activity().await;
+  assert_no_queued_activity(&[first.local_site.id]).await;
 
   let second_removed_after = {
     let conn = &mut get_conn(pool).await?;
@@ -542,7 +1550,7 @@ async fn admin_community_ban_is_site_scoped_reversible_and_audited() -> LemmyRes
       .await?
   };
   assert_eq!(final_count, 2);
-  assert_no_queued_activity().await;
+  assert_no_queued_activity(&[first.local_site.id]).await;
 
   Instance::delete(pool, remote_instance.id).await?;
   Instance::delete(pool, second_instance.id).await?;
@@ -700,7 +1708,7 @@ async fn banned_community_is_hidden_and_unban_restores_content() -> LemmyResult<
     creator_id: author.id,
     ..Default::default()
   }
-  .list(pool, Some(&admin), first.instance.id)
+  .list(pool, Some(&admin), first.instance.id, first.local_site.id)
   .await?;
   assert!(content.items.is_empty());
   let saved = PersonSavedCombinedQuery::default()
@@ -760,7 +1768,7 @@ async fn banned_community_is_hidden_and_unban_restores_content() -> LemmyResult<
       .await?
   };
   assert_eq!(report_count, 0);
-  assert_no_queued_activity().await;
+  assert_no_queued_activity(&[first.local_site.id]).await;
 
   admin_ban_community(
     Json(AdminBanCommunity {

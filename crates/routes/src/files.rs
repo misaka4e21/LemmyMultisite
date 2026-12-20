@@ -13,9 +13,14 @@ use aws_sdk_s3::{
 use diesel::{ExpressionMethods, QueryDsl};
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use futures::StreamExt;
-use lemmy_api_utils::{context::LemmyContext, tenant::TenantContext, utils::is_admin};
-use lemmy_db_schema::source::file::{
-  FileObject, FileObjectInsertForm, FileReference, FileReferenceInsertForm,
+use lemmy_api_utils::{
+  context::LemmyContext,
+  tenant::TenantContext,
+  utils::{check_local_user_banned_or_deleted, is_admin},
+};
+use lemmy_db_schema::source::{
+  file::{FileObject, FileObjectInsertForm, FileReference, FileReferenceInsertForm},
+  local_site::LocalSite,
 };
 use lemmy_db_schema_file::schema::{file_object, file_reference};
 use lemmy_db_views_local_user::LocalUserView;
@@ -74,9 +79,7 @@ pub async fn upload_file(
   tenant: TenantContext,
 ) -> LemmyResult<Json<FileUploadResponse>> {
   let site = tenant.local_site();
-  if site.file_upload_disabled {
-    return Err(LemmyErrorType::FileUploadDisabled.into());
-  }
+  check_file_upload_allowed(&user, site)?;
   let storage = STORAGE.as_ref().ok_or(LemmyErrorType::FileUploadDisabled)?;
 
   let temporary_file = tempfile::NamedTempFile::new()?;
@@ -411,13 +414,48 @@ fn is_last_file_reference(reference_count: i64) -> bool {
   reference_count == 1
 }
 
+fn check_file_upload_allowed(user: &LocalUserView, site: &LocalSite) -> LemmyResult<()> {
+  check_local_user_banned_or_deleted(user)?;
+  if site.file_upload_disabled {
+    return Err(LemmyErrorType::FileUploadDisabled.into());
+  }
+  Ok(())
+}
+
 #[cfg(test)]
 mod tests {
   use super::{
-    detect_content_type, finalize_content_hash, is_last_file_reference, sanitize_filename,
+    check_file_upload_allowed, detect_content_type, finalize_content_hash,
+    is_last_file_reference, sanitize_filename, upload_file,
   };
+  use actix_multipart::Multipart;
+  use actix_web::{
+    test::TestRequest,
+    FromRequest,
+    web::{Data, Payload},
+  };
+  use diesel::QueryDsl;
+  use diesel_async::RunQueryDsl;
+  use lemmy_api_utils::context::LemmyContext;
+  use lemmy_db_schema::{
+    source::local_user::{LocalUser, LocalUserInsertForm},
+    test_data::TestData,
+  };
+  use lemmy_db_schema_file::schema::{file_object, file_reference};
+  use lemmy_db_views_local_user::LocalUserView;
+  use lemmy_diesel_utils::connection::{build_db_pool_for_tests, get_conn};
+  use lemmy_utils::error::{LemmyErrorType, LemmyResult};
+  use serial_test::serial;
   use sha2::{Digest, Sha256};
   use std::io::Write;
+
+  async fn empty_payload() -> Payload {
+    let req = TestRequest::default().to_http_request();
+    let mut dev_payload = actix_web::dev::Payload::None;
+    Payload::from_request(&req, &mut dev_payload)
+      .await
+      .expect("empty payload")
+  }
 
   #[test]
   fn hashes_streamed_file_contents() {
@@ -451,5 +489,127 @@ mod tests {
   fn detects_when_a_reference_is_the_last_one() {
     assert!(is_last_file_reference(1));
     assert!(!is_last_file_reference(2));
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn file_upload_policy_rejects_banned_and_disabled_accounts() -> LemmyResult<()> {
+    let pool = &build_db_pool_for_tests();
+    let pool = &mut pool.into();
+    let data = TestData::create(pool).await?;
+    LocalUser::create(
+      pool,
+      &LocalUserInsertForm {
+        local_site_id: data.local_site.id,
+        ..LocalUserInsertForm::test_form(data.person.id)
+      },
+      vec![],
+    )
+    .await?;
+    let user = LocalUserView::read_person(pool, data.person.id).await?;
+
+    let mut disabled_site = data.local_site.clone();
+    disabled_site.file_upload_disabled = true;
+    let err = check_file_upload_allowed(&user, &disabled_site)
+      .err()
+      .expect("disabled uploads must fail");
+    assert_eq!(LemmyErrorType::FileUploadDisabled, err.error_type);
+
+    let mut banned = user.clone();
+    banned.banned = true;
+    let err = check_file_upload_allowed(&banned, &data.local_site)
+      .err()
+      .expect("banned users must fail");
+    assert_eq!(LemmyErrorType::SiteBan, err.error_type);
+
+    check_file_upload_allowed(&user, &data.local_site)?;
+    data.delete(pool).await
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn file_upload_handler_rejects_banned_and_deleted_users() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let pool = &mut base.pool();
+    let data = TestData::create(pool).await?;
+    LocalUser::create(
+      pool,
+      &LocalUserInsertForm {
+        local_site_id: data.local_site.id,
+        ..LocalUserInsertForm::test_form(data.person.id)
+      },
+      vec![],
+    )
+    .await?;
+    let user = LocalUserView::read_person(pool, data.person.id).await?;
+    let context = LemmyContext::with_test_tenant(&base, data.local_site.id).await?;
+    let tenant = context.tenant().expect("tenant context").as_ref().clone();
+    let web_context = Data::new(context.app_data().clone());
+    let object_count_before = {
+      let conn = &mut get_conn(pool).await?;
+      file_object::table.count().get_result::<i64>(conn).await?
+    };
+    let reference_count_before = {
+      let conn = &mut get_conn(pool).await?;
+      file_reference::table
+        .count()
+        .get_result::<i64>(conn)
+        .await?
+    };
+
+    for (candidate, expected) in [
+      ({
+        let mut banned = user.clone();
+        banned.banned = true;
+        banned
+      }, LemmyErrorType::SiteBan),
+      ({
+        let mut deleted = user.clone();
+        deleted.person.deleted = true;
+        deleted
+      }, LemmyErrorType::Deleted),
+    ] {
+      let req = TestRequest::default().to_http_request();
+      let multipart = Multipart::new(req.headers(), empty_payload().await);
+      let err = upload_file(
+        multipart,
+        candidate.clone(),
+        web_context.clone(),
+        tenant.clone(),
+      )
+      .await
+      .err()
+      .expect("banned or deleted upload must fail");
+      assert_eq!(expected, err.error_type);
+    }
+
+    let active_req = TestRequest::default().to_http_request();
+    let active_multipart = Multipart::new(active_req.headers(), empty_payload().await);
+    let active_error = upload_file(
+      active_multipart,
+      user,
+      web_context,
+      tenant,
+    )
+    .await
+    .err()
+    .expect("empty active upload must still fail validation");
+    assert_ne!(LemmyErrorType::SiteBan, active_error.error_type);
+    assert_ne!(LemmyErrorType::Deleted, active_error.error_type);
+
+    let object_count_after = {
+      let conn = &mut get_conn(pool).await?;
+      file_object::table.count().get_result::<i64>(conn).await?
+    };
+    let reference_count_after = {
+      let conn = &mut get_conn(pool).await?;
+      file_reference::table
+        .count()
+        .get_result::<i64>(conn)
+        .await?
+    };
+    assert_eq!(object_count_before, object_count_after);
+    assert_eq!(reference_count_before, reference_count_after);
+    data.delete(pool).await
   }
 }

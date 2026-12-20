@@ -21,6 +21,7 @@ pub async fn export_user_data(
   use PostOrCommentOrPrivateMessage::*;
 
   let local_instance_id = local_user_view.person.instance_id;
+  let local_site_id = local_user_view.local_user.local_site_id;
   let my_person_id = local_user_view.person.id;
   let my_person = &local_user_view.person;
   let local_user = &local_user_view.local_user;
@@ -34,7 +35,7 @@ pub async fn export_user_data(
       ..Default::default()
     }
   }
-  .list(pool, Some(&local_user_view), local_instance_id)
+  .list(pool, Some(&local_user_view), local_instance_id, local_site_id)
   .await?
   .into_iter()
   .map(|u| match u {

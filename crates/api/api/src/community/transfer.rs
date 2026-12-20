@@ -4,11 +4,14 @@ use diesel_async::AsyncConnection;
 use lemmy_api_utils::{
   context::LemmyContext,
   notify::notify_mod_action,
-  utils::{check_community_global_mod_action, is_admin, is_top_mod},
+  utils::{check_community_global_mod_action, is_top_mod},
 };
-use lemmy_db_schema::source::{
-  community::{Community, CommunityActions, CommunityModeratorForm},
-  modlog::{Modlog, ModlogInsertForm},
+use lemmy_db_schema::{
+  impls::presence::community_site_exists,
+  source::{
+    community::{Community, CommunityActions, CommunityModeratorForm},
+    modlog::{Modlog, ModlogInsertForm},
+  },
 };
 use lemmy_db_views_community::{
   CommunityView,
@@ -31,15 +34,20 @@ pub async fn transfer_community(
   local_user_view: LocalUserView,
 ) -> LemmyResult<Json<GetCommunityResponse>> {
   let community = Community::read(&mut context.pool(), data.community_id).await?;
+  let local_site_id = local_user_view.local_user.local_site_id;
+  if !community_site_exists(&mut context.pool(), local_site_id, community.id).await? {
+    return Err(LemmyErrorType::NotFound.into());
+  }
   let mut community_mods =
     CommunityModeratorView::for_community(&mut context.pool(), community.id).await?;
 
   check_community_global_mod_action(&local_user_view, &community, false, &mut context.pool())
     .await?;
 
-  // Make sure transferrer is either the top community mod, or an admin
-  if !(is_top_mod(&local_user_view, &community_mods).is_ok() || is_admin(&local_user_view).is_ok())
-  {
+  // Make sure transferrer is either the top community mod, or an admin of the owning site
+  let is_owning_site_admin = local_user_view.local_user.admin
+    && community.origin_local_site_id == Some(local_site_id);
+  if !(is_top_mod(&local_user_view, &community_mods).is_ok() || is_owning_site_admin) {
     return Err(LemmyErrorType::NotAnAdmin.into());
   }
 

@@ -549,6 +549,20 @@ pub async fn community_site_exists(
   .with_lemmy_type(LemmyErrorType::NotFound)
 }
 
+pub async fn multi_community_site_exists(
+  pool: &mut DbPool<'_>,
+  local_site_id: LocalSiteId,
+  multi_community_id: MultiCommunityId,
+) -> LemmyResult<bool> {
+  let conn = &mut get_conn(pool).await?;
+  select(exists(
+    multi_community_site::table.find((local_site_id, multi_community_id)),
+  ))
+  .get_result(conn)
+  .await
+  .with_lemmy_type(LemmyErrorType::NotFound)
+}
+
 pub async fn ensure_post_site(
   pool: &mut DbPool<'_>,
   local_site_id: LocalSiteId,

@@ -4,19 +4,21 @@ use lemmy_api_utils::{
   build_response::build_post_response,
   context::LemmyContext,
   send_activity::{ActivityChannel, SendActivityData},
-  utils::{check_community_mod_action, is_admin},
+  utils::{check_community_global_mod_action, is_admin},
 };
 use lemmy_db_schema::{
   PostFeatureType,
   impls::presence::set_post_site_featured,
   source::{
-    community::Community,
     modlog::{Modlog, ModlogInsertForm},
     post::{Post, PostUpdateForm},
   },
 };
 use lemmy_db_views_local_user::LocalUserView;
-use lemmy_db_views_post::api::{FeaturePost, PostResponse};
+use lemmy_db_views_post::{
+  PostView,
+  api::{FeaturePost, PostResponse},
+};
 use lemmy_diesel_utils::traits::Crud;
 use lemmy_utils::error::LemmyResult;
 
@@ -26,12 +28,20 @@ pub async fn feature_post(
   local_user_view: LocalUserView,
 ) -> LemmyResult<Json<PostResponse>> {
   let post_id = data.post_id;
-  let orig_post = Post::read(&mut context.pool(), post_id).await?;
-
-  let community = Community::read(&mut context.pool(), orig_post.community_id).await?;
-  check_community_mod_action(&local_user_view, &community, false, &mut context.pool()).await?;
-
-  if data.feature_type == PostFeatureType::Local {
+  let post_view = PostView::read(
+    &mut context.pool(),
+    post_id,
+    Some(&local_user_view.local_user),
+    local_user_view.person.instance_id,
+    false,
+  )
+  .await?;
+  let orig_post = post_view.post;
+  let community = post_view.community;
+  if data.feature_type == PostFeatureType::Community {
+    check_community_global_mod_action(&local_user_view, &community, false, &mut context.pool())
+      .await?;
+  } else {
     is_admin(&local_user_view)?;
   }
 

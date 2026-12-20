@@ -27,3 +27,5 @@ mod configuration_tenant_tests;
 mod local_name_tests;
 #[cfg(test)]
 mod oauth_tenant_tests;
+#[cfg(test)]
+mod security_tenant_tests;

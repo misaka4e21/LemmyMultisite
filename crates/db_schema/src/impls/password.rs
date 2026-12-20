@@ -11,6 +11,10 @@ const MAX_ARGON2_MEMORY_KIB: u32 = 65_536;
 const MAX_ARGON2_ITERATIONS: u32 = 4;
 const MAX_ARGON2_PARALLELISM: u32 = 4;
 
+/// Fixed bcrypt hash used to keep unknown-account login failures indistinguishable.
+pub const DUMMY_PASSWORD_HASH: &str =
+  "$2b$12$dt1Xr.ZGO8W1YtWoJRtpauM1.bkBt2C1Tck3XgZTSoBQRdGuYCTTy";
+
 /// Encode the separate fields stored by Discourse's `user_passwords` table in
 /// the self-identifying form consumed by `verify_password`.
 pub fn encode_discourse_pbkdf2_verifier(
@@ -75,6 +79,11 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
   }
 
   verify_discourse_pbkdf2(password, stored)
+}
+
+/// Verify a password against a stored hash, or a fixed dummy hash when the account has none.
+pub fn verify_password_or_dummy(password: &str, stored: Option<&str>) -> bool {
+  verify_password(password, stored.unwrap_or(DUMMY_PASSWORD_HASH))
 }
 
 pub fn is_legacy_password_hash(stored: &str) -> bool {
@@ -199,7 +208,9 @@ use lemmy_utils::error::{LemmyErrorType, LemmyResult};
 
 #[cfg(test)]
 mod tests {
-  use super::{encode_discourse_pbkdf2_verifier, hash_password, verify_password};
+  use super::{
+    encode_discourse_pbkdf2_verifier, hash_password, verify_password, verify_password_or_dummy,
+  };
 
   #[test]
   fn verifies_discourse_pbkdf2_fixture() {
@@ -227,6 +238,20 @@ mod tests {
       assert!(verifier.starts_with("$argon2id$"));
       assert!(verify_password("a long enough password", &verifier));
       assert!(!verify_password("incorrect", &verifier));
+    }
+  }
+
+  #[test]
+  fn missing_password_still_runs_a_verifier() {
+    assert!(!verify_password_or_dummy("anything", None));
+    let verifier = hash_password("a long enough password");
+    assert!(verifier.is_ok());
+    if let Ok(verifier) = verifier {
+      assert!(verify_password_or_dummy(
+        "a long enough password",
+        Some(verifier.as_str())
+      ));
+      assert!(!verify_password_or_dummy("wrong", Some(verifier.as_str())));
     }
   }
 }

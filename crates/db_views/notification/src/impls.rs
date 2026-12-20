@@ -25,8 +25,8 @@ use lemmy_db_schema_file::{
   enums::NotificationType,
   newtypes::{LocalSiteId, NotificationId},
   schema::{
-    comment, comment_site, community, modlog, notification, person, post, post_site,
-    private_message, private_message_site,
+    comment, comment_site, community, community_site, modlog, notification, person, post,
+    post_site, private_message, private_message_site,
   },
 };
 use lemmy_db_views_modlog::ModlogView;
@@ -80,6 +80,10 @@ impl NotificationView {
       .select(count(notification::id))
       .into_boxed();
 
+    if let Some(site_id) = my_person.origin_local_site_id {
+      query = query.filter(filter_notification_target_presence(site_id));
+    }
+
     // These filters need to be kept in sync with the filters in queries().list()
     if !show_bot_accounts {
       query = query.filter(person::bot_account.is_distinct_from(true));
@@ -98,13 +102,19 @@ impl NotificationView {
   ) -> LemmyResult<Self> {
     let conn = &mut get_conn(pool).await?;
 
-    let res = notification_joins(my_person.id, my_person.instance_id)
+    let mut query = notification_joins(my_person.id, my_person.instance_id)
       .filter(notification::id.eq(id))
       .filter(notification::recipient_id.eq(my_person.id))
       .filter(filter_deleted_and_removed(
         my_person.id,
         my_person.origin_local_site_id,
       ))
+      .filter(community::id.is_null().or(filter_private_or_followed()))
+      .filter(
+        community::id
+          .is_null()
+          .or(filter_home_hidden_followers_accepted()),
+      )
       .filter(
         community::id
           .is_null()
@@ -112,6 +122,11 @@ impl NotificationView {
             my_person.instance_id,
           )),
       )
+      .into_boxed();
+    if let Some(site_id) = my_person.origin_local_site_id {
+      query = query.filter(filter_notification_target_presence(site_id));
+    }
+    let res = query
       .select(NotificationViewInternal::as_select())
       .get_result::<NotificationViewInternal>(conn)
       .await
@@ -186,6 +201,10 @@ impl NotificationQuery {
         .limit(limit)
         .select(NotificationViewInternal::as_select())
         .into_boxed();
+
+      if let Some(site_id) = my_person.origin_local_site_id {
+        query = query.filter(filter_notification_target_presence(site_id));
+      }
 
       // Filters
       if self.unread_only.unwrap_or_default() {
@@ -409,5 +428,58 @@ fn filter_deleted_and_removed(my_person_id: PersonId, site_id: Option<LocalSiteI
       private_message::deleted_by_recipient
         .is_distinct_from(true)
         .or(notification::recipient_id.ne(my_person_id)),
+    )
+    .and(
+      modlog::id
+        .is_not_null()
+        .or(community::deleted.is_distinct_from(true)),
+    )
+    .and(
+      modlog::id
+        .is_not_null()
+        .or(community::removed.is_distinct_from(true)),
+    )
+}
+
+/// Require notification targets to have a visible presence row on the recipient site.
+#[diesel::dsl::auto_type]
+fn filter_notification_target_presence(site_id: LocalSiteId) -> _ {
+  notification::post_id
+    .is_null()
+    .or(exists(
+      post_site::table
+        .filter(post_site::local_site_id.eq(site_id))
+        .filter(post_site::post_id.nullable().eq(notification::post_id))
+        .filter(post_site::removed.eq(false))
+        .filter(post_site::ban_removed.eq(false)),
+    ))
+    .and(
+      notification::comment_id
+        .is_null()
+        .or(exists(
+          comment_site::table
+            .filter(comment_site::local_site_id.eq(site_id))
+            .filter(
+              comment_site::comment_id
+                .nullable()
+                .eq(notification::comment_id),
+            )
+            .filter(comment_site::removed.eq(false))
+            .filter(comment_site::ban_removed.eq(false)),
+        )),
+    )
+    .and(
+      notification::community_id
+        .is_null()
+        .or(exists(
+          community_site::table
+            .filter(community_site::local_site_id.eq(site_id))
+            .filter(
+              community_site::community_id
+                .nullable()
+                .eq(notification::community_id),
+            )
+            .filter(community_site::removed.eq(false)),
+        )),
     )
 }

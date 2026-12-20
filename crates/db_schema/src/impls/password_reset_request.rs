@@ -1,11 +1,14 @@
 use crate::source::password_reset_request::{PasswordResetRequest, PasswordResetRequestForm};
 use diesel::{
-  ExpressionMethods, IntoSql, delete,
+  ExpressionMethods, IntoSql, QueryDsl, delete,
   dsl::{IntervalDsl, insert_into, now},
   sql_types::Timestamptz,
 };
 use diesel_async::RunQueryDsl;
-use lemmy_db_schema_file::{newtypes::LocalUserId, schema::password_reset_request};
+use lemmy_db_schema_file::{
+  newtypes::{LocalSiteId, LocalUserId},
+  schema::{local_user, password_reset_request},
+};
 use lemmy_diesel_utils::connection::{DbPool, get_conn};
 use lemmy_utils::error::{LemmyErrorExt, LemmyErrorType, LemmyResult};
 
@@ -32,6 +35,27 @@ impl PasswordResetRequest {
     delete(password_reset_request::table)
       .filter(password_reset_request::token.eq(token_))
       .filter(password_reset_request::published_at.gt(now.into_sql::<Timestamptz>() - 1.days()))
+      .get_result(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::Deleted)
+  }
+
+  pub async fn read_and_delete_for_site(
+    pool: &mut DbPool<'_>,
+    token_: &str,
+    local_site_id: LocalSiteId,
+  ) -> LemmyResult<Self> {
+    let conn = &mut get_conn(pool).await?;
+    delete(password_reset_request::table)
+      .filter(password_reset_request::token.eq(token_))
+      .filter(password_reset_request::published_at.gt(now.into_sql::<Timestamptz>() - 1.days()))
+      .filter(
+        password_reset_request::local_user_id.eq_any(
+          local_user::table
+            .filter(local_user::local_site_id.eq(local_site_id))
+            .select(local_user::id),
+        ),
+      )
       .get_result(conn)
       .await
       .with_lemmy_type(LemmyErrorType::Deleted)

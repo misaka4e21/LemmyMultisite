@@ -49,6 +49,7 @@ pub async fn list_person_content(
     &mut context.pool(),
     local_user_view.as_ref(),
     local_instance_id,
+    local_site.id,
   )
   .await?;
 

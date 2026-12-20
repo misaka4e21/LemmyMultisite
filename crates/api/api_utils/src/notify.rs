@@ -1,5 +1,9 @@
-use crate::{context::LemmyContext, plugins::plugin_hook_notification};
+use crate::{
+  context::LemmyContext, plugins::plugin_hook_notification,
+  utils::check_local_user_banned_or_deleted,
+};
 use lemmy_db_schema::{
+  impls::presence::community_site_exists,
   source::{
     comment::Comment,
     community::{Community, CommunityActions},
@@ -15,7 +19,10 @@ use lemmy_db_schema_file::{
   PersonId,
   enums::{CommunityNotificationsMode, NotificationType, PostNotificationsMode},
 };
+use lemmy_db_views_comment::CommentView;
+use lemmy_db_views_community_moderator::CommunityPersonBanView;
 use lemmy_db_views_local_user::LocalUserView;
+use lemmy_db_views_post::PostView;
 use lemmy_db_views_private_message::PrivateMessageView;
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::{dburl::DbUrl, traits::Crud};
@@ -94,6 +101,15 @@ impl NotifyData {
         continue;
       }
 
+      let Ok(user_view) = LocalUserView::read_person(&mut context.pool(), c.recipient_id).await
+      else {
+        // is a remote user, ignore
+        continue;
+      };
+      if check_local_user_banned_or_deleted(&user_view).is_err() {
+        continue;
+      }
+
       if self
         .check_notifications_allowed(c.recipient_id, &context)
         .await
@@ -102,17 +118,18 @@ impl NotifyData {
         continue;
       };
 
+      if check_recipient_can_view(&user_view, &self, &context)
+        .await
+        .is_err()
+      {
+        continue;
+      }
+
       forms.push(if let Some(comment) = &self.comment {
         NotificationInsertForm::new_comment(comment, c.recipient_id, c.kind)
       } else {
         NotificationInsertForm::new_post(&self.post, c.recipient_id, c.kind)
       });
-
-      let Ok(user_view) = LocalUserView::read_person(&mut context.pool(), c.recipient_id).await
-      else {
-        // is a remote user, ignore
-        continue;
-      };
 
       if self.do_send_email {
         send_notification_email(
@@ -295,6 +312,39 @@ impl NotifyData {
   }
 }
 
+async fn check_recipient_can_view(
+  user_view: &LocalUserView,
+  data: &NotifyData,
+  context: &LemmyContext,
+) -> LemmyResult<()> {
+  check_local_user_banned_or_deleted(user_view)?;
+  let pool = &mut context.pool();
+  let site_id = user_view.local_user.local_site_id;
+  if !community_site_exists(pool, site_id, data.community.id).await? {
+    return Err(LemmyErrorType::NotFound.into());
+  }
+  CommunityPersonBanView::check(pool, user_view.person.id, data.community.id).await?;
+  InstanceActions::check_ban(pool, user_view.person.id, data.community.instance_id).await?;
+  PostView::read(
+    pool,
+    data.post.id,
+    Some(&user_view.local_user),
+    user_view.person.instance_id,
+    false,
+  )
+  .await?;
+  if let Some(comment) = &data.comment {
+    CommentView::read(
+      pool,
+      comment.id,
+      Some(&user_view.local_user),
+      user_view.person.instance_id,
+    )
+    .await?;
+  }
+  Ok(())
+}
+
 pub fn notify_private_message(view: &PrivateMessageView, is_create: bool, context: &LemmyContext) {
   let view = view.clone();
   let context = context.clone();
@@ -394,31 +444,39 @@ pub fn notify_mod_action(actions: Vec<Modlog>, context: &LemmyContext) {
 mod tests {
   use crate::{
     context::LemmyContext,
-    notify::{NotifyData, notify_private_message_internal},
+    notify::{NotifyData, check_recipient_can_view, notify_private_message_internal},
   };
+  use diesel::{ExpressionMethods, QueryDsl};
+  use diesel_async::RunQueryDsl;
   use lemmy_db_schema::{
     NotificationTypeFilter, assert_length,
     source::{
       comment::{Comment, CommentInsertForm},
-      community::{Community, CommunityInsertForm},
+      community::{Community, CommunityActions, CommunityFollowerForm, CommunityInsertForm},
       instance::{Instance, InstanceActions, InstancePersonsBlockForm},
       local_site::{LocalSite, LocalSiteInsertForm},
       local_site_rate_limit::{LocalSiteRateLimit, LocalSiteRateLimitInsertForm},
       local_user::{LocalUser, LocalUserInsertForm},
       notification::{Notification, NotificationInsertForm},
       person::{Person, PersonActions, PersonBlockForm, PersonInsertForm, PersonUpdateForm},
-      post::{Post, PostInsertForm},
+      post::{Post, PostActions, PostInsertForm},
       private_message::{PrivateMessage, PrivateMessageInsertForm, PrivateMessageUpdateForm},
       site::{Site, SiteUpsertForm},
     },
-    traits::Blockable,
+    traits::{Blockable, Followable},
   };
-  use lemmy_db_schema_file::enums::NotificationType;
+  use lemmy_db_schema_file::{
+    PersonId,
+    enums::{
+      CommunityFollowerState, CommunityVisibility, NotificationType, PostNotificationsMode,
+    },
+    schema::notification,
+  };
   use lemmy_db_views_local_user::LocalUserView;
   use lemmy_db_views_notification::{NotificationData, NotificationView, impls::NotificationQuery};
   use lemmy_db_views_private_message::PrivateMessageView;
   use lemmy_diesel_utils::{
-    connection::{DbPool, build_db_pool_for_tests},
+    connection::{DbPool, build_db_pool_for_tests, get_conn},
     traits::Crud,
   };
   use lemmy_utils::error::LemmyResult;
@@ -470,9 +528,13 @@ mod tests {
 
     let community_form = CommunityInsertForm::new(
       instance.id,
-      "test community pcv".to_string(),
+      "test_community_pcv".to_string(),
       "pubkey".to_string(),
     );
+    let community_form = CommunityInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..community_form
+    };
     let community = Community::create(pool, &community_form).await?;
 
     let timmy_post_form = PostInsertForm {
@@ -481,8 +543,10 @@ mod tests {
     };
     let timmy_post = Post::create(pool, &timmy_post_form).await?;
 
-    let jessica_post_form =
-      PostInsertForm::new("jessica post prv".into(), jessica.id, community.id);
+    let jessica_post_form = PostInsertForm {
+      origin_local_site_id: Some(local_site.id),
+      ..PostInsertForm::new("jessica post prv".into(), jessica.id, community.id)
+    };
     let jessica_post = Post::create(pool, &jessica_post_form).await?;
 
     let timmy_comment_form = CommentInsertForm::new(
@@ -1093,6 +1157,323 @@ mod tests {
 
     cleanup(data, pool).await?;
 
+    Ok(())
+  }
+
+  async fn create_private_notification_target(
+    pool: &mut DbPool<'_>,
+    data: &Data,
+    name: &str,
+  ) -> LemmyResult<(Community, Post)> {
+    let community = Community::create(
+      pool,
+      &CommunityInsertForm {
+        origin_local_site_id: Some(data.local_site_id),
+        visibility: Some(CommunityVisibility::Private),
+        ..CommunityInsertForm::new(data.instance.id, name.into(), "key".into())
+      },
+    )
+    .await?;
+    let post = Post::create(
+      pool,
+      &PostInsertForm {
+        origin_local_site_id: Some(data.local_site_id),
+        ..PostInsertForm::new(format!("{name} post"), data.timmy.person.id, community.id)
+      },
+    )
+    .await?;
+    Ok((community, post))
+  }
+
+  async fn unaccepted_private_notification_data<'a>(
+    data: &'a Data,
+    community: &'a Community,
+    post: &'a Post,
+  ) -> NotifyData {
+    NotifyData {
+      post: post.clone(),
+      creator: data.timmy.person.clone(),
+      community: community.clone(),
+      comment: None,
+      do_send_email: false,
+      apub_mentions: None,
+    }
+  }
+
+  async fn count_notifications_for(pool: &mut DbPool<'_>, person_id: PersonId) -> LemmyResult<i64> {
+    let conn = &mut get_conn(pool).await?;
+    Ok(
+      notification::table
+        .filter(notification::recipient_id.eq(person_id))
+        .count()
+        .get_result(conn)
+        .await?,
+    )
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn recipient_visibility_requires_membership_and_site_presence() -> LemmyResult<()> {
+    let context = LemmyContext::init_test_context().await;
+    let pool = &mut context.pool();
+    let data = init_data(pool).await?;
+    let (private_community, private_post) =
+      create_private_notification_target(pool, &data, "priv_visibility").await?;
+    let notify = unaccepted_private_notification_data(&data, &private_community, &private_post).await;
+
+    assert!(
+      check_recipient_can_view(&data.sara, &notify, &context)
+        .await
+        .is_err()
+    );
+
+    CommunityActions::follow(
+      pool,
+      &CommunityFollowerForm::new(
+        private_community.id,
+        data.sara.person.id,
+        CommunityFollowerState::ApprovalRequired,
+      ),
+    )
+    .await?;
+    CommunityActions::follow_accepted(pool, private_community.id, data.sara.person.id).await?;
+    assert!(
+      check_recipient_can_view(&data.sara, &notify, &context)
+        .await
+        .is_ok()
+    );
+
+    CommunityActions::unfollow(pool, data.sara.person.id, private_community.id).await?;
+    assert!(
+      check_recipient_can_view(&data.sara, &notify, &context)
+        .await
+        .is_err()
+    );
+
+    CommunityActions::follow(
+      pool,
+      &CommunityFollowerForm::new(
+        private_community.id,
+        data.sara.person.id,
+        CommunityFollowerState::ApprovalRequired,
+      ),
+    )
+    .await?;
+    CommunityActions::follow_accepted(pool, private_community.id, data.sara.person.id).await?;
+    let mut banned = data.sara.clone();
+    banned.banned = true;
+    assert!(
+      check_recipient_can_view(&banned, &notify, &context)
+        .await
+        .is_err()
+    );
+
+    let second_domain = format!("notify-second-{}.test", uuid::Uuid::new_v4());
+    let second_instance = Instance::read_or_create(pool, &second_domain).await?;
+    let second_site = Site::create(
+      pool,
+      &SiteUpsertForm::new("second notify".into(), second_instance.id),
+    )
+    .await?;
+    let second_system = Person::create(
+      pool,
+      &PersonInsertForm::test_form(second_instance.id, &format!("system_{}", uuid::Uuid::new_v4())),
+    )
+    .await?;
+    let second_local_site = LocalSite::create(
+      pool,
+      &LocalSiteInsertForm::new(second_site.id, second_system.id, second_domain),
+    )
+    .await?;
+    let second_community = Community::create(
+      pool,
+      &CommunityInsertForm {
+        origin_local_site_id: Some(second_local_site.id),
+        ..CommunityInsertForm::new(second_instance.id, "second_notify".into(), "key".into())
+      },
+    )
+    .await?;
+    let second_post = Post::create(
+      pool,
+      &PostInsertForm {
+        origin_local_site_id: Some(second_local_site.id),
+        ..PostInsertForm::new("second notify post".into(), second_system.id, second_community.id)
+      },
+    )
+    .await?;
+    let second_notify = NotifyData {
+      post: second_post,
+      creator: second_system,
+      community: second_community,
+      comment: None,
+      do_send_email: false,
+      apub_mentions: None,
+    };
+    assert!(
+      check_recipient_can_view(&data.sara, &second_notify, &context)
+        .await
+        .is_err()
+    );
+
+    cleanup(data, pool).await?;
+    Instance::delete(pool, second_instance.id).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
+  async fn delivery_skips_recipients_without_current_access() -> LemmyResult<()> {
+    let context = LemmyContext::init_test_context().await;
+    let pool = &mut context.pool();
+    let data = init_data(pool).await?;
+    let (private_community, private_post) =
+      create_private_notification_target(pool, &data, "priv_delivery").await?;
+    PostActions::update_notification_state(
+      private_post.id,
+      data.sara.person.id,
+      PostNotificationsMode::AllComments,
+      pool,
+    )
+    .await?;
+
+    let blocked_comment = Comment::create(
+      pool,
+      &CommentInsertForm {
+        origin_local_site_id: Some(data.local_site_id),
+        ..CommentInsertForm::new(
+          data.timmy.person.id,
+          private_post.id,
+          private_community.id,
+          "blocked subscriber comment".into(),
+        )
+      },
+      None,
+    )
+    .await?;
+    NotifyData {
+      post: private_post.clone(),
+      creator: data.timmy.person.clone(),
+      community: private_community.clone(),
+      comment: Some(blocked_comment),
+      do_send_email: false,
+      apub_mentions: None,
+    }
+    .send_internal(context.app_data().clone())
+    .await?;
+    assert_eq!(0, count_notifications_for(pool, data.sara.person.id).await?);
+
+    CommunityActions::follow(
+      pool,
+      &CommunityFollowerForm::new(
+        private_community.id,
+        data.sara.person.id,
+        CommunityFollowerState::ApprovalRequired,
+      ),
+    )
+    .await?;
+    CommunityActions::follow_accepted(pool, private_community.id, data.sara.person.id).await?;
+    let allowed_comment = Comment::create(
+      pool,
+      &CommentInsertForm {
+        origin_local_site_id: Some(data.local_site_id),
+        ..CommentInsertForm::new(
+          data.timmy.person.id,
+          private_post.id,
+          private_community.id,
+          "allowed subscriber comment".into(),
+        )
+      },
+      None,
+    )
+    .await?;
+    NotifyData {
+      post: private_post.clone(),
+      creator: data.timmy.person.clone(),
+      community: private_community.clone(),
+      comment: Some(allowed_comment),
+      do_send_email: false,
+      apub_mentions: None,
+    }
+    .send_internal(context.app_data().clone())
+    .await?;
+    assert_eq!(1, count_notifications_for(pool, data.sara.person.id).await?);
+
+    let sara_parent = Comment::create(
+      pool,
+      &CommentInsertForm {
+        origin_local_site_id: Some(data.local_site_id),
+        ..CommentInsertForm::new(
+          data.sara.person.id,
+          private_post.id,
+          private_community.id,
+          "sara parent".into(),
+        )
+      },
+      None,
+    )
+    .await?;
+    CommunityActions::unfollow(pool, data.sara.person.id, private_community.id).await?;
+    PostActions::update_notification_state(
+      private_post.id,
+      data.sara.person.id,
+      PostNotificationsMode::RepliesAndMentions,
+      pool,
+    )
+    .await?;
+
+    let mention_comment = Comment::create(
+      pool,
+      &CommentInsertForm {
+        origin_local_site_id: Some(data.local_site_id),
+        ..CommentInsertForm::new(
+          data.timmy.person.id,
+          private_post.id,
+          private_community.id,
+          "private mention".into(),
+        )
+      },
+      None,
+    )
+    .await?;
+    NotifyData {
+      post: private_post.clone(),
+      creator: data.timmy.person.clone(),
+      community: private_community.clone(),
+      comment: Some(mention_comment),
+      do_send_email: false,
+      apub_mentions: Some(vec![data.sara.person.clone()]),
+    }
+    .send_internal(context.app_data().clone())
+    .await?;
+    assert_eq!(1, count_notifications_for(pool, data.sara.person.id).await?);
+
+    let reply_comment = Comment::create(
+      pool,
+      &CommentInsertForm {
+        origin_local_site_id: Some(data.local_site_id),
+        ..CommentInsertForm::new(
+          data.timmy.person.id,
+          private_post.id,
+          private_community.id,
+          "private parent reply".into(),
+        )
+      },
+      Some(&sara_parent.path),
+    )
+    .await?;
+    NotifyData {
+      post: private_post,
+      creator: data.timmy.person.clone(),
+      community: private_community,
+      comment: Some(reply_comment),
+      do_send_email: false,
+      apub_mentions: None,
+    }
+    .send_internal(context.app_data().clone())
+    .await?;
+    assert_eq!(1, count_notifications_for(pool, data.sara.person.id).await?);
+
+    cleanup(data, pool).await?;
     Ok(())
   }
 }

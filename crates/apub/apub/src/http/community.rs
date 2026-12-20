@@ -441,6 +441,25 @@ pub(crate) mod tests {
 
   #[tokio::test]
   #[serial]
+  async fn public_and_unlisted_community_fetches_remain_open() -> LemmyResult<()> {
+    let base = LemmyContext::init_test_context().await;
+    let request = TestRequest::default().to_http_request();
+    for visibility in [CommunityVisibility::Public, CommunityVisibility::Unlisted] {
+      let (context, data, community, path) = init(false, visibility, &base).await?;
+      assert!(
+        crate::http::check_community_content_fetchable(&community, &request, &context)
+          .await
+          .is_ok()
+      );
+      let res = get_apub_community_http(path.into(), context.clone(), request.clone()).await?;
+      assert_eq!(200, res.status());
+      data.delete(&mut context.pool()).await?;
+    }
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[serial]
   async fn test_get_deleted_community() -> LemmyResult<()> {
     let base = LemmyContext::init_test_context().await;
     let (context, data, _, path) = init(true, CommunityVisibility::Public, &base).await?;

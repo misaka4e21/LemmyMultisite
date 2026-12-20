@@ -7,12 +7,12 @@ use lemmy_api_utils::{
   context::LemmyContext,
   tenant::TenantContext,
   utils::{
-    check_email_verified, check_local_user_deleted, check_registration_application,
+    check_email_verified, check_local_user_banned_or_deleted, check_registration_application,
     check_totp_2fa_valid, client_ip,
   },
 };
 use lemmy_db_schema::{
-  impls::password::{hash_password, is_legacy_password_hash, verify_password},
+  impls::password::{hash_password, is_legacy_password_hash, verify_password_or_dummy},
   source::{local_user::LocalUser, screened_ip::ScreenedIp},
 };
 use lemmy_db_views_local_user::LocalUserView;
@@ -46,30 +46,23 @@ pub async fn login(
   {
     Ok(o) => o,
     Err(e) => {
-      spawn_blocking(move || {
-        // Dummy bcrypt verification for constant timing.
-        verify_password(
-          &data.password,
-          "$2b$12$dt1Xr.ZGO8W1YtWoJRtpauM1.bkBt2C1Tck3XgZTSoBQRdGuYCTTy",
-        );
-      })
-      .await?;
+      let password = data.password.clone();
+      spawn_blocking(move || verify_password_or_dummy(&password, None)).await?;
       return Err(e);
     }
   };
 
-  let Some(password_encrypted) = local_user_view.local_user.password_encrypted.clone() else {
-    // user registered via oauth and has no password (but dont reveal this to potential attacker)
-    return Err(LemmyErrorType::IncorrectLogin.into());
-  };
-
-  // Verify the password
-  let stored_hash = password_encrypted.clone().into_inner();
-  let valid = spawn_blocking(move || verify_password(&password, &stored_hash)).await?;
+  let password_encrypted = local_user_view.local_user.password_encrypted.clone();
+  let stored_hash = password_encrypted.clone().map(|p| p.into_inner());
+  let valid = spawn_blocking(move || verify_password_or_dummy(&password, stored_hash.as_deref()))
+    .await?;
   if !valid {
     return Err(LemmyErrorType::IncorrectLogin.into());
   }
-  check_local_user_deleted(&local_user_view)?;
+  let Some(password_encrypted) = password_encrypted else {
+    return Err(LemmyErrorType::IncorrectLogin.into());
+  };
+  check_local_user_banned_or_deleted(&local_user_view)?;
   check_email_verified(&local_user_view, &site_view)?;
 
   check_registration_application(&local_user_view, &site_view.local_site, &mut context.pool())

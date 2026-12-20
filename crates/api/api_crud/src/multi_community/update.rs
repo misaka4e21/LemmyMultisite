@@ -39,7 +39,13 @@ pub async fn edit_multi_community(
   let local_site = tenant.local_site().clone();
 
   let orig_multi = MultiCommunity::read(&mut context.pool(), data.id).await?;
-  check_multi_community_creator(&orig_multi, &local_user_view)?;
+  check_multi_community_creator(
+    &mut context.pool(),
+    &orig_multi,
+    &local_user_view,
+    local_site.id,
+  )
+  .await?;
 
   let title = data.title.as_ref().map(|x| x.trim().to_string());
   if let Some(title) = &title {

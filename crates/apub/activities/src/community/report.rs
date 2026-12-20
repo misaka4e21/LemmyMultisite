@@ -84,7 +84,7 @@ impl Report {
     record_report_activity(&mut context.pool(), report.id.as_str(), report_id).await?;
     let inboxes = report_inboxes(object_id, receiver, actor, &context).await?;
 
-    send_lemmy_activity(&context, report, actor, inboxes, false).await
+    send_lemmy_activity(&context, report, actor, inboxes, true).await
   }
 }
 
@@ -205,7 +205,7 @@ impl Activity for Report {
       let announce = AnnouncableActivities::Report(self);
       let announce = AnnounceActivity::new(announce.try_into()?, community, None, context)?;
       let inboxes = report_inboxes(object_id, &receiver, &actor, context).await?;
-      send_lemmy_activity(context, announce, community, inboxes.clone(), false).await?;
+      send_lemmy_activity(context, announce, community, inboxes.clone(), true).await?;
     }
 
     Ok(())

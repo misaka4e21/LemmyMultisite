@@ -48,6 +48,7 @@ pub async fn resolve_community_report(
       .await?;
   let state = read_report_site_state(&mut context.pool(), site_id, combined_id).await?;
   community_report_view.community_report.resolved = state.resolved;
+  community_report_view.community_report.resolved_locally = state.resolved_locally;
   community_report_view.community_report.resolver_id = state.resolver_id;
   community_report_view.community_report.conclusion = state.conclusion;
   community_report_view.community_report.updated_at = state.updated_at;

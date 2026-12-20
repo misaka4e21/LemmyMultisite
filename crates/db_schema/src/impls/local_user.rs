@@ -1011,6 +1011,7 @@ mod tests {
         SiteReportObject::Post(post.id),
         None,
         first_person.id,
+        true,
       )
       .await?,
       1

@@ -102,6 +102,7 @@ impl Activity for ResolveReport {
       target,
       Some(reporter.id),
       actor.id,
+      false,
     )
     .await?;
 

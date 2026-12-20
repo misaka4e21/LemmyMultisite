@@ -56,6 +56,7 @@ pub async fn resolve_comment_report(
     ReportCombinedViewInternal::read_comment_report(&mut context.pool(), report_id, person).await?;
   let state = read_report_site_state(&mut context.pool(), site_id, combined_id).await?;
   comment_report_view.comment_report.resolved = state.resolved;
+  comment_report_view.comment_report.resolved_locally = state.resolved_locally;
   comment_report_view.comment_report.resolver_id = state.resolver_id;
   comment_report_view.comment_report.conclusion = state.conclusion;
   comment_report_view.comment_report.updated_at = state.updated_at;

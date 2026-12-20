@@ -50,6 +50,9 @@ pub async fn resolve_pm_report(
   private_message_report_view.private_message_report.resolved = state.resolved;
   private_message_report_view
     .private_message_report
+    .resolved_locally = state.resolved_locally;
+  private_message_report_view
+    .private_message_report
     .resolver_id = state.resolver_id;
   private_message_report_view
     .private_message_report

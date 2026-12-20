@@ -100,6 +100,7 @@ pub async fn remove_comment(
         SiteReportObject::Comment(comment.id),
         None,
         local_user_view.person.id,
+        true,
       )
       .await?;
     }
@@ -129,6 +130,7 @@ pub async fn remove_comment(
       SiteReportObject::Comment(comment_id),
       None,
       local_user_view.person.id,
+      true,
     )
     .await?;
 

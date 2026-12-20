@@ -34,6 +34,10 @@ pub mod sql_types {
   pub struct ListingTypeEnum;
 
   #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
+  #[diesel(postgres_type(name = "low_bandwidth_mode_enum"))]
+  pub struct LowBandwidthModeEnum;
+
+  #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
   #[diesel(postgres_type(name = "ltree"))]
   pub struct Ltree;
 
@@ -44,10 +48,6 @@ pub mod sql_types {
   #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
   #[diesel(postgres_type(name = "notification_type_enum"))]
   pub struct NotificationTypeEnum;
-
-  #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
-  #[diesel(postgres_type(name = "low_bandwidth_mode_enum"))]
-  pub struct LowBandwidthModeEnum;
 
   #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
   #[diesel(postgres_type(name = "post_listing_mode_enum"))]
@@ -174,6 +174,7 @@ diesel::table! {
         updated_at -> Nullable<Timestamptz>,
         violates_instance_rules -> Bool,
         conclusion -> Nullable<Text>,
+        resolved_locally -> Bool,
     }
 }
 
@@ -317,6 +318,7 @@ diesel::table! {
         published_at -> Timestamptz,
         updated_at -> Nullable<Timestamptz>,
         conclusion -> Nullable<Text>,
+        resolved_locally -> Bool,
     }
 }
 
@@ -1105,6 +1107,7 @@ diesel::table! {
         updated_at -> Nullable<Timestamptz>,
         violates_instance_rules -> Bool,
         conclusion -> Nullable<Text>,
+        resolved_locally -> Bool,
     }
 }
 
@@ -1138,6 +1141,7 @@ diesel::table! {
         published_at -> Timestamptz,
         updated_at -> Nullable<Timestamptz>,
         conclusion -> Nullable<Text>,
+        resolved_locally -> Bool,
     }
 }
 
@@ -1192,6 +1196,7 @@ diesel::table! {
         comment_id -> Nullable<Int4>,
         community_id -> Nullable<Int4>,
         private_message_id -> Nullable<Int4>,
+        resolved_locally -> Bool,
     }
 }
 
@@ -1215,6 +1220,7 @@ diesel::table! {
         local_site_id -> Int4,
         report_combined_id -> Int4,
         resolved -> Bool,
+        resolved_locally -> Bool,
         resolver_id -> Nullable<Int4>,
         conclusion -> Nullable<Text>,
         updated_at -> Nullable<Timestamptz>,

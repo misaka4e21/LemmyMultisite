@@ -116,6 +116,7 @@ pub(crate) async fn receive_remove_action(
         SiteReportObject::Community(community.id),
         None,
         actor.id,
+        false,
       )
       .await?;
       let community_owner =
@@ -147,6 +148,7 @@ pub(crate) async fn receive_remove_action(
         SiteReportObject::Post(post.id),
         None,
         actor.id,
+        false,
       )
       .await?;
       let form = ModlogInsertForm::mod_remove_post(actor.id, &post, true, &reason, None);
@@ -173,6 +175,7 @@ pub(crate) async fn receive_remove_action(
             SiteReportObject::Comment(comment.id),
             None,
             actor.id,
+            false,
           )
           .await?;
         }
@@ -219,6 +222,7 @@ pub(crate) async fn receive_remove_action(
             SiteReportObject::Comment(comment.id),
             None,
             actor.id,
+            false,
           )
           .await?;
         }
@@ -248,6 +252,7 @@ pub(crate) async fn receive_remove_action(
           SiteReportObject::Comment(comment.id),
           None,
           actor.id,
+          false,
         )
         .await?;
         let form = ModlogInsertForm::mod_remove_comment(

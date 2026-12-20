@@ -124,6 +124,7 @@ pub async fn resolve_reports_for_site(
   object: SiteReportObject,
   report_creator_id: Option<PersonId>,
   resolver_id: PersonId,
+  resolved_locally: bool,
 ) -> LemmyResult<usize> {
   let conn = &mut get_conn(pool).await?;
   let mut query = report_combined::table
@@ -147,19 +148,32 @@ pub async fn resolve_reports_for_site(
     query = query.filter(report_combined::report_creator_id.eq(creator_id));
   }
   let report_ids = query.load::<ReportCombinedId>(conn).await?;
-  update(
-    report_site::table
-      .filter(report_site::local_site_id.eq(local_site_id))
-      .filter(report_site::report_combined_id.eq_any(report_ids)),
-  )
-  .set((
-    report_site::resolved.eq(true),
-    report_site::resolver_id.eq(Some(resolver_id)),
-    report_site::updated_at.eq(Some(Utc::now())),
-  ))
-  .execute(conn)
-  .await
-  .with_lemmy_type(LemmyErrorType::CouldntUpdate)
+  let target = report_site::table
+    .filter(report_site::local_site_id.eq(local_site_id))
+    .filter(report_site::report_combined_id.eq_any(report_ids));
+  let changed = if resolved_locally {
+    update(target)
+      .set((
+        report_site::resolved.eq(true),
+        report_site::resolved_locally.eq(true),
+        report_site::resolver_id.eq(Some(resolver_id)),
+        report_site::updated_at.eq(Some(Utc::now())),
+      ))
+      .execute(conn)
+      .await
+  } else {
+    // A remote resolve must leave a report that was already closed locally untouched.
+    update(target.filter(report_site::resolved_locally.eq(false)))
+      .set((
+        report_site::resolved.eq(true),
+        report_site::resolver_id.eq(Some(resolver_id)),
+        report_site::updated_at.eq(Some(Utc::now())),
+      ))
+      .execute(conn)
+      .await
+  }
+  .with_lemmy_type(LemmyErrorType::CouldntUpdate)?;
+  Ok(changed)
 }
 
 /// Serializes deliveries of the same ActivityPub report inside the caller's transaction.
@@ -200,6 +214,7 @@ pub async fn record_report_activity(
 
 pub struct SiteReportState {
   pub resolved: bool,
+  pub resolved_locally: bool,
   pub resolver_id: Option<PersonId>,
   pub conclusion: Option<String>,
   pub updated_at: Option<DateTime<Utc>>,
@@ -215,6 +230,7 @@ pub async fn read_report_site_state(
     .find((local_site_id, report_id))
     .select((
       report_site::resolved,
+      report_site::resolved_locally,
       report_site::resolver_id,
       report_site::conclusion,
       report_site::updated_at,
@@ -223,9 +239,10 @@ pub async fn read_report_site_state(
     .await
     .optional()
     .with_lemmy_type(LemmyErrorType::NotFound)?;
-  if let Some((resolved, resolver_id, conclusion, updated_at)) = row {
+  if let Some((resolved, resolved_locally, resolver_id, conclusion, updated_at)) = row {
     return Ok(SiteReportState {
       resolved,
+      resolved_locally,
       resolver_id,
       conclusion,
       updated_at,
@@ -238,14 +255,19 @@ pub async fn read_report_site_state(
     .inner_join(local_user::table.on(local_user::person_id.eq(report_combined::report_creator_id)))
     .filter(report_combined::id.eq(report_id))
     .filter(local_user::local_site_id.eq(local_site_id))
-    .select((report_combined::resolved, report_combined::resolver_id))
-    .first::<(bool, Option<PersonId>)>(conn)
+    .select((
+      report_combined::resolved,
+      report_combined::resolved_locally,
+      report_combined::resolver_id,
+    ))
+    .first::<(bool, bool, Option<PersonId>)>(conn)
     .await
     .optional()
     .with_lemmy_type(LemmyErrorType::NotFound)?;
-  if let Some((resolved, resolver_id)) = legacy {
+  if let Some((resolved, resolved_locally, resolver_id)) = legacy {
     return Ok(SiteReportState {
       resolved,
+      resolved_locally,
       resolver_id,
       conclusion: None,
       updated_at: None,
@@ -268,13 +290,18 @@ pub async fn read_report_site_state(
       .await
       .optional()?;
     if any_site.is_none() {
-      let (resolved, resolver_id) = report_combined::table
+      let (resolved, resolved_locally, resolver_id) = report_combined::table
         .find(report_id)
-        .select((report_combined::resolved, report_combined::resolver_id))
-        .first::<(bool, Option<PersonId>)>(conn)
+        .select((
+          report_combined::resolved,
+          report_combined::resolved_locally,
+          report_combined::resolver_id,
+        ))
+        .first::<(bool, bool, Option<PersonId>)>(conn)
         .await?;
       return Ok(SiteReportState {
         resolved,
+        resolved_locally,
         resolver_id,
         conclusion: None,
         updated_at: None,
@@ -341,6 +368,7 @@ pub async fn resolve_report_for_site(
         update(target)
           .set((
             report_site::resolved.eq(resolved),
+            report_site::resolved_locally.eq(resolved),
             report_site::resolver_id.eq(Some(resolver_id)),
             report_site::conclusion.eq(conclusion),
             report_site::updated_at.eq(Some(Utc::now())),
@@ -351,6 +379,7 @@ pub async fn resolve_report_for_site(
         update(target)
           .set((
             report_site::resolved.eq(resolved),
+            report_site::resolved_locally.eq(resolved),
             report_site::resolver_id.eq(Some(resolver_id)),
             report_site::updated_at.eq(Some(Utc::now())),
           ))

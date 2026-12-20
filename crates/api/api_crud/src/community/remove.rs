@@ -55,6 +55,7 @@ pub async fn remove_community(
     SiteReportObject::Community(community_id),
     None,
     local_user_view.person.id,
+    true,
   )
   .await?;
 

@@ -8,7 +8,9 @@ use diesel_async::{AsyncConnection, RunQueryDsl};
 use lemmy_api_utils::{tenant::TenantContext, utils::generate_inbox_url};
 use lemmy_db_schema::impls::installation_audit_log::record_installation_admin_action_in_conn;
 use lemmy_db_schema::source::{
-  installation_admin::InstallationAdmin, local_site::LocalSite, removed_site::RemovedSite,
+  installation_admin::InstallationAdmin,
+  local_site::{LocalSite, LocalSiteUpdateForm},
+  removed_site::RemovedSite,
 };
 use lemmy_db_schema_file::{
   newtypes::LocalSiteId,
@@ -247,6 +249,66 @@ pub async fn change_hostname(
   TenantContext::invalidate(&new_hostname).await;
   SiteView::invalidate(local_site_id).await;
   SiteView::read_by_id(pool, local_site_id).await
+}
+
+pub async fn update_site_email(
+  pool: &mut DbPool<'_>,
+  local_site_id: LocalSiteId,
+  smtp_connection: Option<Option<String>>,
+  smtp_from_address: Option<Option<String>>,
+  admin: &InstallationAdmin,
+) -> LemmyResult<SiteView> {
+  let view = SiteView::read_by_id(pool, local_site_id)
+    .await
+    .map_err(|_error| LemmyErrorType::NotFound)?;
+  let current_connection = view.local_site.smtp_connection.clone();
+  let current_from_address = view.local_site.smtp_from_address.clone();
+  let next_connection = smtp_connection.unwrap_or_else(|| current_connection.clone());
+  let next_from_address = smtp_from_address.unwrap_or_else(|| current_from_address.clone());
+  let connection_changed = next_connection != current_connection;
+  let from_address_changed = next_from_address != current_from_address;
+  if !connection_changed && !from_address_changed {
+    return Ok(view);
+  }
+
+  let target_id = local_site_id.0.to_string();
+  let hostname = view.local_site.hostname.clone();
+  let form = LocalSiteUpdateForm {
+    smtp_connection: connection_changed.then_some(next_connection),
+    smtp_from_address: from_address_changed.then_some(next_from_address),
+    updated_at: Some(Some(Utc::now())),
+    ..Default::default()
+  };
+
+  let conn = &mut get_conn(pool).await?;
+  conn
+    .transaction::<(), lemmy_utils::error::LemmyError, _>(async |conn| {
+      update(local_site::table.find(local_site_id))
+        .set(&form)
+        .execute(conn)
+        .await
+        .with_lemmy_type(LemmyErrorType::CouldntUpdate)?;
+      record_installation_admin_action_in_conn(
+        conn,
+        admin,
+        "site.email_update",
+        "site",
+        Some(&target_id),
+        json!({
+          "smtp_connection_changed": connection_changed,
+          "smtp_from_address_changed": from_address_changed,
+        }),
+      )
+      .await?;
+      Ok(())
+    })
+    .await?;
+
+  SiteView::invalidate(local_site_id).await;
+  TenantContext::invalidate(&hostname).await;
+  SiteView::read_by_id(pool, local_site_id)
+    .await
+    .map_err(|_error| LemmyErrorType::NotFound.into())
 }
 
 #[cfg(test)]

@@ -217,6 +217,10 @@ pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
             put().to(installation::installation_change_hostname),
           )
           .route(
+            "/sites/{id}/email",
+            put().to(installation::installation_update_site_email),
+          )
+          .route(
             "/removed-sites",
             get().to(installation::installation_list_removed_sites),
           )

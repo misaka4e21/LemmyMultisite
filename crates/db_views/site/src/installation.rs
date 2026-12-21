@@ -236,6 +236,16 @@ pub struct InstallationEmailSettingsUpdate {
   pub smtp_from_address: Option<Option<String>>,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+pub struct InstallationSiteEmailUpdate {
+  #[serde(default, deserialize_with = "deserialize_double_option")]
+  pub smtp_connection: Option<Option<SensitiveString>>,
+  #[serde(default, deserialize_with = "deserialize_double_option")]
+  pub smtp_from_address: Option<Option<String>>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]

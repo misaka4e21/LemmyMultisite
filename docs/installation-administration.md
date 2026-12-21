@@ -104,6 +104,8 @@ curl -X POST http://localhost:8536/api/v4/installation/sites \
   }'
 ```
 
+When provided, `smtp_connection` and `smtp_from_address` must pass the same SMTP URL and sender address validation used by installation email settings. Omit an optional SMTP field to leave that site override unset.
+
 ### Enable and disable a site
 
 ```bash
@@ -126,6 +128,22 @@ curl -X PUT http://localhost:8536/api/v4/installation/sites/1/hostname \
 ```
 
 The hostname can change only while the site has no local users, actors, communities, posts, comments, or other local content. The new hostname must not match an existing site or a removed-site tombstone. An empty disabled site may be renamed.
+
+### Update site SMTP settings
+
+```bash
+curl -X PUT http://localhost:8536/api/v4/installation/sites/1/email \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "smtp_connection": "smtps://user:password@smtp.example:465",
+    "smtp_from_address": "noreply@b.example"
+  }'
+```
+
+Fields that are absent stay unchanged. Send `null` to clear a site override for that field. The site then uses the installation SMTP connection or sender for that field, and falls back to the config file when no installation value exists. The connection and sender resolve independently, so setting or clearing one field does not modify the other.
+
+Invalid non-null connections or sender addresses are rejected before any update. The endpoint works for active and disabled sites, returns the updated site view without the connection string, and records an audit entry only when a value changes.
 
 ### Remove a site
 

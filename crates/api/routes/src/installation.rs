@@ -3,6 +3,7 @@ use actix_web::{
   web::{Data, Json, Path, Query},
 };
 use chrono::{Duration, Utc};
+use lemmy_api_crud::site::read::invalidate_site_response;
 use lemmy_api_utils::{
   context::LemmyContext,
   installation_admin::{
@@ -40,8 +41,8 @@ use lemmy_db_views_site::{
     InstallationDenylistEntryView, InstallationEmailSettingsUpdate,
     InstallationMediaDeletionParams, InstallationMediaDeletionView, InstallationMediaRetryRequest,
     InstallationMediaRetryResponse, InstallationRemovedSiteView, InstallationSettingSource,
-    InstallationSettingsView, InstallationSiteEmailOverrideView, InstallationSiteView,
-    InstallationStartupSettingsView,
+    InstallationSettingsView, InstallationSiteEmailOverrideView, InstallationSiteEmailUpdate,
+    InstallationSiteView, InstallationStartupSettingsView,
   },
 };
 use lemmy_diesel_utils::pagination::PagedResponse;
@@ -50,7 +51,7 @@ use lemmy_email::installation_settings::{
 };
 use lemmy_routes::utils::{
   provision_site::{ProvisionSite, provision_site},
-  site_lifecycle::{change_hostname, disable_site, enable_site, remove_site},
+  site_lifecycle::{change_hostname, disable_site, enable_site, remove_site, update_site_email},
 };
 use lemmy_utils::error::{LemmyErrorType, LemmyResult};
 use serde_json::json;
@@ -251,6 +252,16 @@ pub async fn installation_create_site(
   context: Data<LemmyContext>,
 ) -> LemmyResult<Json<InstallationSiteView>> {
   let actor = load_admin(&context, &admin).await?;
+  let smtp_connection = data
+    .smtp_connection
+    .map(|value| value.into_inner().trim().to_string());
+  let smtp_from_address = data.smtp_from_address.map(|value| value.trim().to_string());
+  if let Some(connection) = &smtp_connection {
+    validate_smtp_connection(connection)?;
+  }
+  if let Some(address) = &smtp_from_address {
+    validate_smtp_from_address(address)?;
+  }
   let scheme = if context.settings().tls_enabled {
     "https"
   } else {
@@ -265,8 +276,8 @@ pub async fn installation_create_site(
       admin_username: data.admin_username,
       admin_password: data.admin_password.into_inner(),
       admin_email: data.admin_email,
-      smtp_connection: data.smtp_connection.map(|value| value.into_inner()),
-      smtp_from_address: data.smtp_from_address,
+      smtp_connection,
+      smtp_from_address,
     },
   )
   .await?;
@@ -348,6 +359,40 @@ pub async fn installation_change_hostname(
   )
   .await?;
   invalidate_federation_config(&context, local_site_id).await;
+  Ok(Json(view.into()))
+}
+
+pub async fn installation_update_site_email(
+  id: Path<i32>,
+  Json(data): Json<InstallationSiteEmailUpdate>,
+  admin: InstallationAdminAuth,
+  context: Data<LemmyContext>,
+) -> LemmyResult<Json<InstallationSiteView>> {
+  let id = id.into_inner();
+  let actor = load_admin(&context, &admin).await?;
+  let smtp_connection = data
+    .smtp_connection
+    .map(|value| value.map(|connection| connection.into_inner().trim().to_string()));
+  let smtp_from_address = data
+    .smtp_from_address
+    .map(|value| value.map(|address| address.trim().to_string()));
+  if let Some(Some(connection)) = &smtp_connection {
+    validate_smtp_connection(connection)?;
+  }
+  if let Some(Some(address)) = &smtp_from_address {
+    validate_smtp_from_address(address)?;
+  }
+
+  let local_site_id = LocalSiteId(id);
+  let view = update_site_email(
+    &mut context.pool(),
+    local_site_id,
+    smtp_connection,
+    smtp_from_address,
+    &actor,
+  )
+  .await?;
+  invalidate_site_response(local_site_id).await;
   Ok(Json(view.into()))
 }
 

@@ -4,13 +4,16 @@ use actix_web::web::{Data, Json, Path, Query};
 use actix_web::{App, test};
 use chrono::{Duration, Utc};
 use lemmy_api_routes::installation::*;
-use lemmy_api_utils::{context::LemmyContext, installation_admin::InstallationAdminAuth};
+use lemmy_api_utils::{
+  context::LemmyContext, installation_admin::InstallationAdminAuth, tenant::TenantContext,
+};
 use lemmy_db_schema::source::{
   installation_admin::InstallationAdmin,
   installation_admin_session::{InstallationAdminSession, InstallationAdminSessionInsertForm},
   installation_setting::{InstallationSetting, SETTING_SMTP_CONNECTION},
   media::{MediaDeletionQueueRow, MediaObject, MediaObjectInsertForm},
 };
+use lemmy_db_views_site::SiteView;
 use lemmy_db_views_site::installation::*;
 use lemmy_diesel_utils::sensitive::SensitiveString;
 use lemmy_routes::middleware::tenant::TenantMiddleware;
@@ -48,6 +51,41 @@ async fn setup() -> LemmyResult<(
     jti,
   };
   Ok((context, admin, auth, suffix))
+}
+
+#[tokio::test]
+async fn installation_site_email_update_deserialization() {
+  let omitted: InstallationSiteEmailUpdate = serde_json::from_value(serde_json::json!({})).unwrap();
+  assert!(omitted.smtp_connection.is_none());
+  assert!(omitted.smtp_from_address.is_none());
+
+  let values: InstallationSiteEmailUpdate = serde_json::from_value(serde_json::json!({
+    "smtp_connection": "smtps://user:secret@mail.example:465",
+    "smtp_from_address": "noreply@mail.example"
+  }))
+  .unwrap();
+  assert_eq!(
+    values
+      .smtp_connection
+      .as_ref()
+      .and_then(|value| value.as_deref()),
+    Some("smtps://user:secret@mail.example:465")
+  );
+  assert_eq!(
+    values
+      .smtp_from_address
+      .as_ref()
+      .and_then(|value| value.as_deref()),
+    Some("noreply@mail.example")
+  );
+
+  let cleared: InstallationSiteEmailUpdate = serde_json::from_value(serde_json::json!({
+    "smtp_connection": null,
+    "smtp_from_address": null
+  }))
+  .unwrap();
+  assert!(matches!(cleared.smtp_connection, Some(None)));
+  assert!(matches!(cleared.smtp_from_address, Some(None)));
 }
 
 #[tokio::test]
@@ -411,6 +449,342 @@ async fn installation_sites_settings_and_denylist() -> LemmyResult<()> {
 
 #[tokio::test]
 #[serial]
+async fn installation_site_smtp_overrides() -> LemmyResult<()> {
+  let (context, admin, auth, suffix) = setup().await?;
+
+  let invalid_connection_hostname = format!("invalid-smtp-{suffix}.example");
+  assert!(
+    installation_create_site(
+      Json(InstallationCreateSite {
+        hostname: invalid_connection_hostname.clone(),
+        site_name: "Invalid SMTP".to_string(),
+        admin_username: "invalid_smtp_admin".to_string(),
+        admin_password: SensitiveString::from("site-valid-password"),
+        admin_email: None,
+        smtp_connection: Some(SensitiveString::from("not-a-url")),
+        smtp_from_address: None,
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+
+  let invalid_sender_hostname = format!("invalid-sender-{suffix}.example");
+  assert!(
+    installation_create_site(
+      Json(InstallationCreateSite {
+        hostname: invalid_sender_hostname.clone(),
+        site_name: "Invalid Sender".to_string(),
+        admin_username: "invalid_sender_admin".to_string(),
+        admin_password: SensitiveString::from("site-valid-password"),
+        admin_email: None,
+        smtp_connection: None,
+        smtp_from_address: Some("not-an-email".to_string()),
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+  let listed = installation_list_sites(auth.clone(), context.clone())
+    .await?
+    .0;
+  assert!(!listed.iter().any(|site| {
+    site.hostname == invalid_connection_hostname || site.hostname == invalid_sender_hostname
+  }));
+
+  let hostname = format!("smtp-{suffix}.example");
+  let created = installation_create_site(
+    Json(InstallationCreateSite {
+      hostname: hostname.clone(),
+      site_name: "SMTP Site".to_string(),
+      admin_username: "smtp_admin".to_string(),
+      admin_password: SensitiveString::from("site-valid-password"),
+      admin_email: None,
+      smtp_connection: None,
+      smtp_from_address: None,
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(!created.smtp_configured);
+  let site_id = created.id.0;
+  let target_id = site_id.to_string();
+
+  let other_hostname = format!("smtp-other-{suffix}.example");
+  let other = installation_create_site(
+    Json(InstallationCreateSite {
+      hostname: other_hostname,
+      site_name: "Other SMTP Site".to_string(),
+      admin_username: "other_smtp_admin".to_string(),
+      admin_password: SensitiveString::from("site-valid-password"),
+      admin_email: None,
+      smtp_connection: Some(SensitiveString::from(
+        "smtps://other:secret@mail.example:465",
+      )),
+      smtp_from_address: Some("noreply@other.example".to_string()),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  let other_site_id = other.id.0;
+
+  let cached_tenant = TenantContext::read_by_hostname(&mut context.pool(), &hostname).await?;
+  assert!(cached_tenant.local_site().smtp_connection.is_none());
+  let cached_site = SiteView::read_by_id(&mut context.pool(), created.id).await?;
+  assert!(cached_site.local_site.smtp_connection.is_none());
+
+  let set_connection = "smtps://site:secret@mail.example:465";
+  let set_sender = "noreply@site.example";
+  let updated = installation_update_site_email(
+    Path::from(site_id),
+    Json(InstallationSiteEmailUpdate {
+      smtp_connection: Some(Some(SensitiveString::from(set_connection))),
+      smtp_from_address: Some(Some(set_sender.to_string())),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(updated.smtp_configured);
+  assert_eq!(updated.smtp_from_address.as_deref(), Some(set_sender));
+  let serialized = serde_json::to_string(&updated).unwrap();
+  assert!(!serialized.contains("smtp_connection"));
+  assert!(!serialized.contains("site:secret"));
+
+  let detail = installation_get_site(Path::from(site_id), auth.clone(), context.clone())
+    .await?
+    .0;
+  assert_eq!(detail.smtp_from_address.as_deref(), Some(set_sender));
+  let tenant = TenantContext::read_by_hostname(&mut context.pool(), &hostname).await?;
+  assert_eq!(
+    tenant.local_site().smtp_connection.as_deref(),
+    Some(set_connection)
+  );
+  let stored = SiteView::read_by_id(&mut context.pool(), created.id).await?;
+  assert_eq!(
+    stored.local_site.smtp_connection.as_deref(),
+    Some(set_connection)
+  );
+
+  let other_stored = SiteView::read_by_id(&mut context.pool(), other.id).await?;
+  assert_eq!(
+    other_stored.local_site.smtp_connection.as_deref(),
+    Some("smtps://other:secret@mail.example:465")
+  );
+  assert_eq!(
+    other_stored.local_site.smtp_from_address.as_deref(),
+    Some("noreply@other.example")
+  );
+
+  let audit = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  let update_audit = audit
+    .items
+    .iter()
+    .find(|entry| {
+      entry.action == "site.email_update" && entry.target_id.as_deref() == Some(target_id.as_str())
+    })
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotFound)?;
+  assert_eq!(update_audit.details["smtp_connection_changed"], true);
+  assert_eq!(update_audit.details["smtp_from_address_changed"], true);
+  let audit_serialized = serde_json::to_string(&audit).unwrap();
+  assert!(!audit_serialized.contains("site:secret"));
+
+  let before_noop = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0
+  .items
+  .iter()
+  .filter(|entry| {
+    entry.action == "site.email_update" && entry.target_id.as_deref() == Some(target_id.as_str())
+  })
+  .count();
+  installation_update_site_email(
+    Path::from(site_id),
+    Json(InstallationSiteEmailUpdate {
+      smtp_connection: Some(Some(SensitiveString::from(set_connection))),
+      smtp_from_address: Some(Some(set_sender.to_string())),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?;
+  let after_noop = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0
+  .items
+  .iter()
+  .filter(|entry| {
+    entry.action == "site.email_update" && entry.target_id.as_deref() == Some(target_id.as_str())
+  })
+  .count();
+  assert_eq!(before_noop, after_noop);
+
+  assert!(
+    installation_update_site_email(
+      Path::from(site_id),
+      Json(InstallationSiteEmailUpdate {
+        smtp_connection: Some(Some(SensitiveString::from("not-a-url"))),
+        smtp_from_address: None,
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+  assert!(
+    installation_update_site_email(
+      Path::from(site_id),
+      Json(InstallationSiteEmailUpdate {
+        smtp_connection: None,
+        smtp_from_address: Some(Some("not-an-email".to_string())),
+      }),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+  let stored_after_invalid = SiteView::read_by_id(&mut context.pool(), created.id).await?;
+  assert_eq!(
+    stored_after_invalid.local_site.smtp_connection.as_deref(),
+    Some(set_connection)
+  );
+  assert_eq!(
+    stored_after_invalid.local_site.smtp_from_address.as_deref(),
+    Some(set_sender)
+  );
+
+  let partial_sender = "noreply@updated.example";
+  let partial = installation_update_site_email(
+    Path::from(site_id),
+    Json(InstallationSiteEmailUpdate {
+      smtp_connection: None,
+      smtp_from_address: Some(Some(partial_sender.to_string())),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert_eq!(partial.smtp_from_address.as_deref(), Some(partial_sender));
+  let stored = SiteView::read_by_id(&mut context.pool(), created.id).await?;
+  assert_eq!(
+    stored.local_site.smtp_connection.as_deref(),
+    Some(set_connection)
+  );
+  let partial_audit = installation_list_audit(
+    Query(InstallationAuditLogParams::default()),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(partial_audit.items.iter().any(|entry| {
+    entry.action == "site.email_update"
+      && entry.target_id.as_deref() == Some(target_id.as_str())
+      && entry.details["smtp_connection_changed"] == false
+      && entry.details["smtp_from_address_changed"] == true
+  }));
+
+  let cleared_connection = installation_update_site_email(
+    Path::from(site_id),
+    Json(InstallationSiteEmailUpdate {
+      smtp_connection: Some(None),
+      smtp_from_address: None,
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(!cleared_connection.smtp_configured);
+  assert_eq!(
+    cleared_connection.smtp_from_address.as_deref(),
+    Some(partial_sender)
+  );
+  let stored = SiteView::read_by_id(&mut context.pool(), created.id).await?;
+  assert!(stored.local_site.smtp_connection.is_none());
+
+  let cleared_sender = installation_update_site_email(
+    Path::from(site_id),
+    Json(InstallationSiteEmailUpdate {
+      smtp_connection: None,
+      smtp_from_address: Some(None),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert!(cleared_sender.smtp_from_address.is_none());
+
+  let disabled = installation_disable_site(Path::from(site_id), auth.clone(), context.clone())
+    .await?
+    .0;
+  assert_eq!(disabled.status, InstallationSiteStatus::Disabled);
+  let disabled_update = installation_update_site_email(
+    Path::from(site_id),
+    Json(InstallationSiteEmailUpdate {
+      smtp_connection: Some(Some(SensitiveString::from(
+        "smtps://disabled:secret@mail.example:465",
+      ))),
+      smtp_from_address: Some(Some("noreply@disabled.example".to_string())),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await?
+  .0;
+  assert_eq!(disabled_update.status, InstallationSiteStatus::Disabled);
+  assert!(disabled_update.smtp_configured);
+  assert_eq!(
+    disabled_update.smtp_from_address.as_deref(),
+    Some("noreply@disabled.example")
+  );
+
+  assert!(
+    installation_update_site_email(
+      Path::from(i32::MAX),
+      Json(InstallationSiteEmailUpdate::default()),
+      auth.clone(),
+      context.clone(),
+    )
+    .await
+    .is_err()
+  );
+
+  installation_remove_site(Path::from(site_id), auth.clone(), context.clone()).await?;
+  installation_remove_site(Path::from(other_site_id), auth.clone(), context.clone()).await?;
+  InstallationAdmin::delete(&mut context.pool(), admin.id).await?;
+  Ok(())
+}
+
+#[tokio::test]
+#[serial]
 async fn installation_media_queue_lists_and_retries() -> LemmyResult<()> {
   let (context, admin, auth, suffix) = setup().await?;
   let form = MediaObjectInsertForm {
@@ -592,6 +966,40 @@ async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
   let site_id = created["id"]
     .as_i64()
     .ok_or(lemmy_utils::error::LemmyErrorType::NotFound)?;
+
+  let email_uri = format!("/api/v4/installation/sites/{site_id}/email");
+  let unauthorized_email = test::call_service(
+    &app,
+    test::TestRequest::put()
+      .uri(&email_uri)
+      .set_json(serde_json::json!({
+        "smtp_from_address": "noreply@http.example"
+      }))
+      .to_request(),
+  )
+  .await;
+  assert_eq!(
+    unauthorized_email.status(),
+    actix_web::http::StatusCode::UNAUTHORIZED
+  );
+
+  let updated_email_response = test::call_service(
+    &app,
+    test::TestRequest::put()
+      .uri(&email_uri)
+      .insert_header(("Authorization", format!("Bearer {token}")))
+      .set_json(serde_json::json!({
+        "smtp_connection": "smtps://user:secret@http.example:465",
+        "smtp_from_address": "noreply@http.example"
+      }))
+      .to_request(),
+  )
+  .await;
+  assert!(updated_email_response.status().is_success());
+  let updated_email: serde_json::Value = test::read_body_json(updated_email_response).await;
+  assert_eq!(updated_email["smtp_from_address"], "noreply@http.example");
+  assert!(updated_email.get("smtp_connection").is_none());
+  assert!(!updated_email.to_string().contains("user:secret"));
 
   let remove_uri = format!("/api/v4/installation/sites/{site_id}");
   let remove_response = test::call_service(

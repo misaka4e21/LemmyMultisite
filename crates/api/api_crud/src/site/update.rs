@@ -1,6 +1,7 @@
 use super::{not_zero, read::invalidate_site_response};
 use crate::site::{
   application_question_check, file_upload_policy_check, site_default_post_listing_type_check,
+  site_smtp_settings_check,
 };
 use activitypub_federation::config::Data;
 use actix_web::web::Json;
@@ -239,6 +240,10 @@ fn validate_update_payload(local_site: &LocalSite, edit_site: &EditSite) -> Lemm
   file_upload_policy_check(
     edit_site.file_max_upload_size_bytes,
     edit_site.file_allowed_mime_types.as_deref(),
+  )?;
+  site_smtp_settings_check(
+    edit_site.smtp_connection.as_deref(),
+    edit_site.smtp_from_address.as_deref(),
   )?;
   // Check that the slur regex compiles, and return the regex if valid...
   // Prioritize using new slur regex from the request; if not provided, use the existing regex.

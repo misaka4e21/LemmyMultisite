@@ -32,7 +32,7 @@ use lemmy_utils::{
 };
 use mime::{Mime, TEXT_HTML};
 use reqwest::{
-  Client, ClientBuilder, Response,
+  Client, ClientBuilder, Response, StatusCode,
   dns::{Addrs, Name, Resolve, Resolving},
   header::{CONTENT_TYPE, LOCATION, RANGE},
   redirect::Policy,
@@ -244,8 +244,12 @@ pub async fn validate_public_url(url: &Url) -> LemmyResult<()> {
 #[cfg(test)]
 #[expect(clippy::expect_used, clippy::unwrap_used)]
 mod public_url_tests {
-  use super::{is_public_ip, validate_public_url, validate_public_url_syntax};
+  use super::{
+    append_chunk_within_budget, is_public_ip, redirect_target, url_for_log, validate_public_url,
+    validate_public_url_syntax,
+  };
   use lemmy_utils::error::LemmyErrorType;
+  use reqwest::StatusCode;
   use url::Url;
 
   #[test]
@@ -297,6 +301,54 @@ mod public_url_tests {
       LemmyErrorType::InvalidUrl
     );
   }
+
+  #[test]
+  fn metadata_redirect_requires_one_safe_hop() {
+    let base = Url::parse("https://example.com/posts/1").unwrap();
+    assert_eq!(
+      redirect_target(&base, StatusCode::OK, Some("/next"), false).unwrap(),
+      None
+    );
+    assert_eq!(
+      redirect_target(&base, StatusCode::FOUND, Some("/next"), false).unwrap(),
+      Some(Url::parse("https://example.com/next").unwrap())
+    );
+    assert!(
+      redirect_target(
+        &base,
+        StatusCode::FOUND,
+        Some("https://other.example/"),
+        true
+      )
+      .is_err()
+    );
+    assert!(redirect_target(&base, StatusCode::FOUND, None, false).is_err());
+    assert_eq!(
+      redirect_target(
+        &base,
+        StatusCode::NOT_MODIFIED,
+        Some("/next"),
+        false
+      )
+      .unwrap(),
+      None
+    );
+  }
+
+  #[test]
+  fn metadata_buffer_stops_at_budget() {
+    let mut bytes = vec![0_u8; 3];
+    assert!(append_chunk_within_budget(&mut bytes, &[4, 5, 6, 7], 5));
+    assert_eq!(bytes, vec![0, 0, 0, 4, 5]);
+    assert!(append_chunk_within_budget(&mut bytes, &[8], 5));
+    assert_eq!(bytes, vec![0, 0, 0, 4, 5]);
+  }
+
+  #[test]
+  fn metadata_log_url_omits_credentials_and_query() {
+    let url = Url::parse("https://user:secret@example.com/path?token=abc#frag").unwrap();
+    assert_eq!(url_for_log(&url).as_str(), "https://example.com/path");
+  }
 }
 
 /// Fetches metadata for the given link and optionally generates thumbnail.
@@ -310,7 +362,7 @@ pub async fn fetch_link_metadata(
   }
   context.is_valid_ip(url).await?;
 
-  info!("Fetching site metadata for url: {}", url);
+  info!("Fetching site metadata for url: {}", url_for_log(url));
   // We only fetch the first MB of data in order to not waste bandwidth especially for large
   // binary files. This high limit is particularly needed for youtube, which includes a lot of
   // javascript code before the opengraph tags. Mastodon also uses a 1 MB limit:
@@ -323,18 +375,17 @@ pub async fn fetch_link_metadata(
     // server may ignore this and still respond with the full response
     .header(RANGE, format!("bytes=0-{}", bytes_to_fetch - 1)) /* -1 because inclusive */
     .send()
-    .await?
-    .error_for_status()?;
+    .await?;
 
   // Manually follow one redirect, using internal IP check. Further redirects are ignored.
   let location = response
     .headers()
     .get(LOCATION)
     .and_then(|l| l.to_str().ok());
-  if let (Some(location), false) = (location, recursion) {
-    let url = location.parse()?;
-    return Box::pin(fetch_link_metadata(&url, context, true)).await;
+  if let Some(next_url) = redirect_target(url, response.status(), location, recursion)? {
+    return Box::pin(fetch_link_metadata(&next_url, context, true)).await;
   }
+  let response = response.error_for_status()?;
 
   let mut content_type: Option<Mime> = response
     .headers()
@@ -398,15 +449,52 @@ async fn collect_bytes_until_limit(
   let mut bytes = Vec::with_capacity(requested_bytes);
   while let Some(chunk) = stream.next().await {
     let chunk = chunk.map_err(LemmyError::from)?;
-    // we may go over the requested size here but the important part is we don't keep aggregating
-    // more chunks than needed
-    bytes.extend_from_slice(&chunk);
-    if bytes.len() >= requested_bytes {
-      bytes.truncate(requested_bytes);
+    if append_chunk_within_budget(&mut bytes, &chunk, requested_bytes) {
       break;
     }
   }
   Ok(bytes)
+}
+
+fn append_chunk_within_budget(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
+  let remaining = limit.saturating_sub(bytes.len());
+  bytes.extend(chunk.iter().copied().take(remaining));
+  bytes.len() >= limit
+}
+
+fn redirect_target(
+  url: &Url,
+  status: StatusCode,
+  location: Option<&str>,
+  recursion: bool,
+) -> LemmyResult<Option<Url>> {
+  if !matches!(
+    status,
+    StatusCode::MOVED_PERMANENTLY
+      | StatusCode::FOUND
+      | StatusCode::SEE_OTHER
+      | StatusCode::TEMPORARY_REDIRECT
+      | StatusCode::PERMANENT_REDIRECT
+  ) {
+    return Ok(None);
+  }
+  if recursion {
+    return Err(LemmyErrorType::InvalidUrl.into());
+  }
+  let location = location.ok_or(LemmyErrorType::InvalidUrl)?;
+  let next_url = url
+    .join(location)
+    .map_err(|_| LemmyErrorType::InvalidUrl)?;
+  Ok(Some(next_url))
+}
+
+fn url_for_log(url: &Url) -> Url {
+  let mut sanitized = url.clone();
+  let _ = sanitized.set_username("");
+  let _ = sanitized.set_password(None);
+  sanitized.set_query(None);
+  sanitized.set_fragment(None);
+  sanitized
 }
 
 /// Generates and saves a post thumbnail and metadata.

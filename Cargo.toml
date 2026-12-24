@@ -19,6 +19,9 @@ codegen-units = 1 # Reduce parallel code generation.
 [profile.dev]
 debug = 0
 
+[profile.test]
+codegen-units = 64
+
 # Optimize procedural macros
 [profile.dev.build-override]
 opt-level = 1

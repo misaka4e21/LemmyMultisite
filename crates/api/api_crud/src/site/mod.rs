@@ -1,3 +1,4 @@
+use lemmy_email::installation_settings::{validate_smtp_connection, validate_smtp_from_address};
 use lemmy_db_schema_file::enums::{ListingType, RegistrationMode};
 use lemmy_utils::error::{LemmyErrorType, LemmyResult};
 
@@ -40,6 +41,20 @@ pub fn site_default_post_listing_type_check(
   }
 }
 
+/// Validate optional per-site SMTP overrides. Empty values clear the override.
+pub fn site_smtp_settings_check(
+  smtp_connection: Option<&str>,
+  smtp_from_address: Option<&str>,
+) -> LemmyResult<()> {
+  if let Some(connection) = smtp_connection.filter(|value| !value.is_empty()) {
+    validate_smtp_connection(connection)?;
+  }
+  if let Some(address) = smtp_from_address.filter(|value| !value.is_empty()) {
+    validate_smtp_from_address(address)?;
+  }
+  Ok(())
+}
+
 /// Checks whether the application question and registration mode align.
 pub fn application_question_check(
   current_application_question: &Option<String>,
@@ -69,7 +84,10 @@ fn not_zero(val: Option<i32>) -> Option<i32> {
 #[cfg(test)]
 mod tests {
 
-  use crate::site::{application_question_check, not_zero, site_default_post_listing_type_check};
+  use crate::site::{
+    application_question_check, not_zero, site_default_post_listing_type_check,
+    site_smtp_settings_check,
+  };
   use lemmy_db_schema_file::enums::{ListingType, RegistrationMode};
 
   #[test]
@@ -138,5 +156,19 @@ mod tests {
     assert_eq!(None, not_zero(None));
     assert_eq!(None, not_zero(Some(0)));
     assert_eq!(Some(5), not_zero(Some(5)));
+  }
+
+  #[test]
+  fn test_site_smtp_settings_check() {
+    assert!(
+      site_smtp_settings_check(
+        Some("smtps://user:pass@mail.example:465"),
+        Some("noreply@example.com"),
+      )
+      .is_ok()
+    );
+    assert!(site_smtp_settings_check(Some(""), Some("")).is_ok());
+    assert!(site_smtp_settings_check(Some("not-a-smtp-url"), None).is_err());
+    assert!(site_smtp_settings_check(None, Some("not-an-email")).is_err());
   }
 }

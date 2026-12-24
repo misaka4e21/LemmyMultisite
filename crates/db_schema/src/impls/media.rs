@@ -167,6 +167,23 @@ impl MediaObject {
       .map_err(Into::into)
   }
 
+  pub async fn list_deletion_queue_limited(
+    pool: &mut DbPool<'_>,
+    limit: i64,
+  ) -> LemmyResult<Vec<(Self, MediaDeletionQueueRow)>> {
+    let conn = &mut get_conn(pool).await?;
+    media_object::table
+      .inner_join(
+        media_deletion_queue::table.on(media_object::id.eq(media_deletion_queue::media_id)),
+      )
+      .order_by(media_object::canonical_pictrs_alias)
+      .limit(limit)
+      .select((Self::as_select(), MediaDeletionQueueRow::as_select()))
+      .load(conn)
+      .await
+      .map_err(Into::into)
+  }
+
   pub async fn delete_queued_by_alias(pool: &mut DbPool<'_>, alias: &str) -> LemmyResult<usize> {
     let conn = &mut get_conn(pool).await?;
     Ok(
@@ -200,6 +217,15 @@ impl MediaObject {
 }
 
 impl MediaDeletionQueueRow {
+  pub async fn count(pool: &mut DbPool<'_>) -> LemmyResult<i64> {
+    let conn = &mut get_conn(pool).await?;
+    media_deletion_queue::table
+      .count()
+      .get_result(conn)
+      .await
+      .map_err(Into::into)
+  }
+
   pub async fn enqueue(pool: &mut DbPool<'_>, media_id: i64) -> LemmyResult<Self> {
     let conn = &mut get_conn(pool).await?;
     diesel::sql_query(
@@ -1283,6 +1309,8 @@ mod tests {
       .await?
       .ok_or(LemmyErrorType::NotFound)?;
     assert_eq!(row.attempts, 0);
+    assert!(MediaDeletionQueueRow::count(pool).await? >= 1);
+    assert!(MediaObject::list_deletion_queue_limited(pool, 1).await?.len() <= 1);
     let row =
       MediaDeletionQueueRow::record_attempt(pool, media.id, Some("pictrs unavailable")).await?;
     assert_eq!(row.attempts, 1);

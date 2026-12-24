@@ -55,8 +55,11 @@ use lemmy_routes::utils::{
 };
 use lemmy_utils::error::{LemmyErrorType, LemmyResult};
 use serde_json::json;
+use std::collections::HashSet;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
+
+const MAX_MEDIA_RETRY_BATCH: usize = 100;
 
 async fn load_admin(
   context: &LemmyContext,
@@ -635,15 +638,29 @@ pub async fn installation_retry_media_deletion_queue(
   context: Data<LemmyContext>,
 ) -> LemmyResult<Json<InstallationMediaRetryResponse>> {
   let actor = load_admin(&context, &admin).await?;
+  let mut explicit_media_ids = data
+    .media_ids
+    .map(|ids| -> LemmyResult<Vec<i64>> {
+      if ids.len() > MAX_MEDIA_RETRY_BATCH {
+        return Err(LemmyErrorType::InvalidBodyField.into());
+      }
+      let mut seen = HashSet::with_capacity(ids.len());
+      Ok(ids.into_iter().filter(|id| seen.insert(*id)).collect())
+    })
+    .transpose()?;
   MediaDeletionQueueRow::remove_stale(&mut context.pool()).await?;
 
-  let media_ids = match data.media_ids {
+  let media_ids = match explicit_media_ids.take() {
     Some(ids) => ids,
-    None => MediaObject::list_deletion_queue(&mut context.pool())
-      .await?
-      .into_iter()
-      .map(|(media, _)| media.id)
-      .collect(),
+    None => {
+      let limit = i64::try_from(MAX_MEDIA_RETRY_BATCH)
+        .map_err(|_| LemmyErrorType::InvalidBodyField)?;
+      MediaObject::list_deletion_queue_limited(&mut context.pool(), limit)
+        .await?
+        .into_iter()
+        .map(|(media, _)| media.id)
+        .collect()
+    }
   };
 
   let mut attempted = 0;
@@ -666,9 +683,8 @@ pub async fn installation_retry_media_deletion_queue(
       Err(_) => failed += 1,
     }
   }
-  let remaining = MediaObject::list_deletion_queue(&mut context.pool())
-    .await?
-    .len();
+  let remaining = usize::try_from(MediaDeletionQueueRow::count(&mut context.pool()).await?)
+    .map_err(|_| LemmyErrorType::InvalidBodyField)?;
   if attempted > 0 {
     record_installation_admin_action(
       &mut context.pool(),

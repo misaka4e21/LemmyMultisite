@@ -1,6 +1,7 @@
 use super::{not_zero, read::invalidate_site_response};
 use crate::site::{
   application_question_check, file_upload_policy_check, site_default_post_listing_type_check,
+  site_smtp_settings_check,
 };
 use activitypub_federation::{config::Data, http_signatures::generate_actor_keypair};
 use actix_web::web::Json;
@@ -199,6 +200,10 @@ fn validate_create_payload(local_site: &LocalSite, create_site: &CreateSite) -> 
   file_upload_policy_check(
     create_site.file_max_upload_size_bytes,
     create_site.file_allowed_mime_types.as_deref(),
+  )?;
+  site_smtp_settings_check(
+    create_site.smtp_connection.as_deref(),
+    create_site.smtp_from_address.as_deref(),
   )?;
   // Make sure the site hasn't already been set up...
   if local_site.site_setup {

@@ -32,9 +32,8 @@ pub(crate) fn send_email(
       resolve_smtp_settings(&local_site, Some(&installation_email), settings)?;
     let hostname = local_site.hostname.clone();
 
-    #[expect(clippy::expect_used)]
     let mailer = AsyncSmtpTransport::from_url(&connection)
-      .expect("init email transport")
+      .map_err(|_error| LemmyErrorType::EmailSendFailed)?
       .hello_name(ClientId::Domain(hostname.clone()))
       .build();
 

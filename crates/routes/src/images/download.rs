@@ -3,10 +3,15 @@ use crate::protected_media::{has_unprotected_media_reference, media_reference_ha
 use actix_web::{
   HttpRequest, HttpResponse, HttpResponseBuilder, Responder,
   body::{BodyStream, BoxBody},
-  http::{StatusCode, header::CONTENT_DISPOSITION},
+  http::{
+    StatusCode,
+    header::{CACHE_CONTROL, CONTENT_DISPOSITION, HeaderValue},
+  },
   web::{Data, *},
 };
-use lemmy_api_utils::{context::LemmyContext, tenant::TenantContext};
+use lemmy_api_utils::{
+  context::LemmyContext, request::validate_public_url, tenant::TenantContext,
+};
 use lemmy_db_schema::source::{
   images::RemoteImage,
   local_site::LocalSite,
@@ -20,6 +25,16 @@ use std::str::FromStr;
 use strum::{Display, EnumString};
 use url::Url;
 
+const MAX_PROXY_URL_UNWRAP_DEPTH: usize = 4;
+const ALLOWED_IMAGE_RESPONSE_HEADERS: &[&str] = &[
+  "content-type",
+  "content-length",
+  "content-range",
+  "accept-ranges",
+  "etag",
+  "last-modified",
+];
+
 pub async fn get_image(
   filename: Path<String>,
   Query(params): Query<ImageGetParams>,
@@ -32,6 +47,7 @@ pub async fn get_image(
   if is_auth_required(local_user_view.as_ref(), local_site) {
     return Ok(HttpResponse::Unauthorized().finish());
   }
+  validate_image_max_size(params.max_size, local_site)?;
 
   let name = filename.into_inner();
 
@@ -46,6 +62,7 @@ pub async fn get_image(
   }
   let has_unprotected_reference =
     has_unprotected_media_reference(&mut pool, local_site.id, media.id).await?;
+  let is_protected = !has_unprotected_reference;
   if !has_unprotected_reference {
     let mut authorized = false;
     for reference in references {
@@ -60,6 +77,11 @@ pub async fn get_image(
       return Err(LemmyErrorType::NotFound.into());
     }
   }
+  let cache_control = image_cache_control(
+    local_user_view.is_some(),
+    local_site.private_instance,
+    is_protected,
+  );
 
   // If there are no query params, the URL is original
   let pictrs_url = context.settings().pictrs()?.url;
@@ -81,7 +103,7 @@ pub async fn get_image(
     url
   };
 
-  do_get_image(processed_url, req, &context, Some(name)).await
+  do_get_image(processed_url, req, &context, Some(name), cache_control).await
 }
 
 pub async fn image_proxy(
@@ -95,6 +117,7 @@ pub async fn image_proxy(
   if is_auth_required(local_user_view.as_ref(), local_site) {
     return Ok(Either::Right(HttpResponse::Unauthorized().finish()));
   }
+  validate_image_max_size(params.max_size, local_site)?;
 
   let url = Url::parse(&params.url)?;
   if !matches!(url.scheme(), "http" | "https") {
@@ -105,6 +128,7 @@ pub async fn image_proxy(
   // Check that url corresponds to a federated image so that this can't be abused as a proxy
   // for arbitrary purposes.
   RemoteImage::validate(&mut context.pool(), url.clone().into()).await?;
+  validate_public_url(&url).await?;
 
   // If the URL is itself a proxy URL from another Lemmy instance (which happens when
   // a federated post's thumbnail_url is re-proxied), unwrap it to get the original image
@@ -139,16 +163,32 @@ pub async fn image_proxy(
   let bypass_proxy = proxy_bypass_domains
     .iter()
     .any(|s| url.domain().is_some_and(|d| d == s));
+  let cache_control = image_cache_control(
+    local_user_view.is_some(),
+    local_site.private_instance,
+    false,
+  );
 
   if bypass_proxy {
     // Bypass proxy and redirect user to original image
-    Ok(Either::Left(Redirect::to(url.to_string()).respond_to(&req)))
+    let mut response = Redirect::to(url.to_string()).respond_to(&req);
+    response
+      .headers_mut()
+      .insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    Ok(Either::Left(response))
   } else {
     // Proxy the image data through Lemmy
     let download_filename =
       download_filename_from_url_path(url_for_filename.path(), output_file_type);
     Ok(Either::Right(
-      do_get_image(processed_url, req, &context, download_filename).await?,
+      do_get_image(
+        processed_url,
+        req,
+        &context,
+        download_filename,
+        cache_control,
+      )
+      .await?,
     ))
   }
 }
@@ -158,6 +198,7 @@ pub(super) async fn do_get_image(
   req: HttpRequest,
   context: &LemmyContext,
   download_filename: Option<String>,
+  cache_control: &'static str,
 ) -> LemmyResult<HttpResponse> {
   let mut client_req = adapt_request(&req, url, context);
 
@@ -173,9 +214,13 @@ pub(super) async fn do_get_image(
 
   let mut client_res = HttpResponse::build(StatusCode::from_u16(res.status().as_u16())?);
 
-  for (name, value) in res.headers().iter().filter(|(h, _)| *h != "connection") {
-    client_res.insert_header(convert_header(name, value));
+  for (name, value) in res.headers().iter() {
+    if is_allowed_image_response_header(name.as_str()) {
+      client_res.insert_header(convert_header(name, value));
+    }
   }
+  client_res.insert_header((CACHE_CONTROL, cache_control));
+  client_res.insert_header(("X-Content-Type-Options", "nosniff"));
 
   if let Some(download_filename) = &download_filename {
     set_content_disposition(&mut client_res, download_filename);
@@ -185,9 +230,37 @@ pub(super) async fn do_get_image(
   Ok(built_response)
 }
 
-/// Auth required if instance is private with federation disabled
+/// Private instances require authenticated media access, including when federation is enabled.
 fn is_auth_required(local_user_view: Option<&LocalUserView>, local_site: &LocalSite) -> bool {
-  local_user_view.is_none() && local_site.private_instance && !local_site.federation_enabled
+  local_user_view.is_none() && local_site.private_instance
+}
+
+fn validate_image_max_size(max_size: Option<i32>, local_site: &LocalSite) -> LemmyResult<()> {
+  if let Some(size) = max_size {
+    let max_dimension = local_site
+      .image_max_thumbnail_size
+      .min(local_site.image_max_upload_size);
+    if size <= 0 || size > max_dimension {
+      return Err(LemmyErrorType::InvalidBodyField.into());
+    }
+  }
+  Ok(())
+}
+
+fn image_cache_control(
+  authenticated: bool,
+  private_instance: bool,
+  protected_resource: bool,
+) -> &'static str {
+  if authenticated || private_instance || protected_resource {
+    "private, no-store"
+  } else {
+    "public, max-age=60"
+  }
+}
+
+fn is_allowed_image_response_header(name: &str) -> bool {
+  ALLOWED_IMAGE_RESPONSE_HEADERS.contains(&name)
 }
 
 #[derive(EnumString, Display, PartialEq, Debug, Default)]
@@ -218,20 +291,22 @@ fn is_proxy_url(path: &str) -> bool {
 }
 
 fn unwrap_proxy_url(url: &Url) -> Url {
-  if !is_proxy_url(url.path()) {
-    return url.clone();
+  let mut current = url.clone();
+  for _ in 0..MAX_PROXY_URL_UNWRAP_DEPTH {
+    if !is_proxy_url(current.path()) {
+      break;
+    }
+    let Some(inner) = current
+      .query_pairs()
+      .find(|(key, _)| key == "url")
+      .map(|(_, value)| value)
+      .and_then(|value| Url::parse(&value).ok())
+    else {
+      break;
+    };
+    current = inner;
   }
-
-  let inner = url
-    .query_pairs()
-    .find(|(k, _)| k == "url")
-    .map(|(_, v)| v)
-    .and_then(|v| Url::parse(&v).ok());
-
-  match inner {
-    Some(inner) => unwrap_proxy_url(&inner),
-    None => url.clone(),
-  }
+  current
 }
 
 /// Extracts the final path segment from a URL, percent-decodes it, and returns a
@@ -276,12 +351,15 @@ fn file_type(file_type: Option<String>, name: &str) -> LemmyResult<PictrsFileTyp
 #[cfg(test)]
 mod tests {
   use super::{
-    PictrsFileType, download_filename_from_url_path, get_image, set_content_disposition,
+    MAX_PROXY_URL_UNWRAP_DEPTH, PictrsFileType, download_filename_from_url_path, get_image,
+    image_cache_control, is_allowed_image_response_header, is_auth_required,
+    set_content_disposition, unwrap_proxy_url, validate_image_max_size,
   };
   use crate::images::download::file_type;
   use actix_web::{
-    HttpResponse, test::TestRequest,
+    HttpResponse,
     http::{StatusCode, header::CONTENT_DISPOSITION},
+    test::TestRequest,
     web::{Path, Query},
   };
   use lemmy_api_utils::context::LemmyContext;
@@ -289,6 +367,7 @@ mod tests {
     impls::media::UploadRegistration,
     source::{
       community::{Community, CommunityInsertForm},
+      local_site::LocalSite,
       media::{MediaObject, MediaObjectInsertForm, MediaReference},
       post::{Post, PostInsertForm},
       protected_media_reference::{ProtectedMediaReference, ProtectedMediaReferenceInsertForm},
@@ -300,6 +379,74 @@ mod tests {
   use lemmy_diesel_utils::traits::Crud;
   use lemmy_utils::error::{LemmyErrorType, LemmyResult};
   use serial_test::serial;
+  use url::Url;
+
+  #[test]
+  fn private_federated_site_requires_image_auth() {
+    let private_federated = LocalSite {
+      private_instance: true,
+      federation_enabled: true,
+      ..Default::default()
+    };
+    assert!(is_auth_required(None, &private_federated));
+    assert!(!is_auth_required(None, &LocalSite::default()));
+  }
+
+  #[test]
+  fn image_cache_control_protects_private_contexts() {
+    assert_eq!(
+      image_cache_control(false, false, false),
+      "public, max-age=60"
+    );
+    assert_eq!(image_cache_control(true, false, false), "private, no-store");
+    assert_eq!(image_cache_control(false, true, false), "private, no-store");
+    assert_eq!(image_cache_control(false, false, true), "private, no-store");
+  }
+
+  #[test]
+  fn image_response_headers_are_allowlisted() {
+    for name in [
+      "content-type",
+      "content-length",
+      "content-range",
+      "accept-ranges",
+      "etag",
+      "last-modified",
+    ] {
+      assert!(is_allowed_image_response_header(name));
+    }
+    for name in ["set-cookie", "cache-control", "connection", "location"] {
+      assert!(!is_allowed_image_response_header(name));
+    }
+  }
+
+  #[test]
+  fn proxy_image_size_is_bounded() {
+    let site = LocalSite {
+      image_max_thumbnail_size: 512,
+      image_max_upload_size: 1024,
+      ..Default::default()
+    };
+    assert!(validate_image_max_size(None, &site).is_ok());
+    assert!(validate_image_max_size(Some(512), &site).is_ok());
+    assert!(validate_image_max_size(Some(0), &site).is_err());
+    assert!(validate_image_max_size(Some(-1), &site).is_err());
+    assert!(validate_image_max_size(Some(513), &site).is_err());
+  }
+
+  #[test]
+  fn proxy_url_unwrap_is_bounded() {
+    let final_url = Url::parse("https://image.example/final.png").unwrap();
+    let mut nested = final_url.clone();
+    for _ in 0..(MAX_PROXY_URL_UNWRAP_DEPTH + 1) {
+      nested = Url::parse(&format!(
+        "https://proxy.example/api/v4/image/proxy?url={}",
+        urlencoding::encode(nested.as_str())
+      ))
+      .unwrap();
+    }
+    assert_ne!(unwrap_proxy_url(&nested), final_url);
+  }
 
   #[tokio::test]
   async fn image_file_type_tests() -> LemmyResult<()> {

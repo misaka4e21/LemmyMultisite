@@ -799,6 +799,21 @@ async fn installation_media_queue_lists_and_retries() -> LemmyResult<()> {
   let (media, _) = MediaObject::create_or_read(&mut context.pool(), &form).await?;
   MediaDeletionQueueRow::enqueue(&mut context.pool(), media.id).await?;
 
+  let too_many = (0..101)
+    .map(|offset| media.id + i64::from(offset))
+    .collect();
+  let error = installation_retry_media_deletion_queue(
+    Json(InstallationMediaRetryRequest {
+      media_ids: Some(too_many),
+    }),
+    auth.clone(),
+    context.clone(),
+  )
+  .await
+  .err()
+  .expect("oversized retry batch must fail");
+  assert_eq!(error.error_type, lemmy_utils::error::LemmyErrorType::InvalidBodyField);
+
   let list = installation_list_media_deletion_queue(
     Query(InstallationMediaDeletionParams::default()),
     auth.clone(),

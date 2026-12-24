@@ -1,9 +1,6 @@
 use actix_web::{
   HttpRequest,
-  http::{
-    Method,
-    header::{ACCEPT_ENCODING, HOST, HeaderName},
-  },
+  http::Method,
   web::Data,
 };
 use diesel::NotFound;
@@ -16,14 +13,18 @@ use lemmy_utils::{REQWEST_TIMEOUT, error::LemmyResult};
 use reqwest_middleware::RequestBuilder;
 use url::Url;
 
+const ALLOWED_FORWARDED_HEADERS: &[&str] =
+  &["range", "if-none-match", "if-modified-since", "if-range"];
+
+fn is_allowed_forwarded_header(name: &str) -> bool {
+  ALLOWED_FORWARDED_HEADERS.contains(&name)
+}
+
 pub(super) fn adapt_request(
   request: &HttpRequest,
   url: String,
   context: &LemmyContext,
 ) -> RequestBuilder {
-  // remove accept-encoding header so that pictrs doesn't compress the response
-  const INVALID_HEADERS: &[HeaderName] = &[ACCEPT_ENCODING, HOST];
-
   let client_request = context
     .pictrs_client()
     .request(convert_method(request.method()), url)
@@ -33,11 +34,11 @@ pub(super) fn adapt_request(
     .headers()
     .iter()
     .fold(client_request, |client_req, (key, value)| {
-      if INVALID_HEADERS.contains(key) {
-        client_req
-      } else {
+      if is_allowed_forwarded_header(key.as_str()) {
         // TODO: remove as_str and as_bytes conversions after actix-web upgrades to http 1.0
         client_req.header(key.as_str(), value.as_bytes())
+      } else {
+        client_req
       }
     })
 }
@@ -87,4 +88,25 @@ pub(super) async fn delete_old_image(
     }
   }
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::is_allowed_forwarded_header;
+
+  #[test]
+  fn media_backend_receives_only_cache_and_range_headers() {
+    for name in ["range", "if-none-match", "if-modified-since", "if-range"] {
+      assert!(is_allowed_forwarded_header(name));
+    }
+    for name in [
+      "authorization",
+      "cookie",
+      "host",
+      "accept-encoding",
+      "x-forwarded-for",
+    ] {
+      assert!(!is_allowed_forwarded_header(name));
+    }
+  }
 }

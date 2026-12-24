@@ -165,6 +165,7 @@ version = "0.5.2"
 
 [dependencies.rsa]
 version = "0.10.0"
+features = ["pkcs1v15"]
 
 [dependencies.getrandom]
 version = "0.4"

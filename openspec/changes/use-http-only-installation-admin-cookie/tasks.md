@@ -1,0 +1,28 @@
+# Tasks
+
+## 1. Backend cookie issuance and authentication
+
+- [ ] 1.1 Add shared set and removal helpers for the `installation_admin_jwt` cookie with `Path=/api/v4/installation`, no `Domain`, `HttpOnly`, `SameSite=Lax`, a one-day max age, and a caller-provided `Secure` flag. Verify unit tests cover both TLS values, the cookie name, all attributes, and the removal cookie's matching path.
+- [ ] 1.2 Update installation administrator authentication to use a Bearer token first and fall back to `installation_admin_jwt` only when no Bearer token is present. Keep the existing claim, session-row, administrator-ID, and administrator-row checks. Verify tests in `crates/api/api_utils/src/installation_admin.rs` cover cookie auth, Bearer auth, Bearer precedence, invalid credentials, revoked sessions, and deleted administrators.
+- [ ] 1.3 Change `POST /api/v4/installation/login` to set the success cookie and return the shared success response. Remove `InstallationAdminLoginResponse` and its remaining references. Verify the route test asserts that the response body has no `jwt` field, that `Set-Cookie` contains the expected attributes, and that a later `/sites` request succeeds with only the cookie.
+- [ ] 1.4 Update logout and password change to attach the removal cookie. Logout with a valid credential revokes only the current session. Logout with a missing or invalid credential returns unauthorized and still clears the cookie. A successful password change revokes every session and clears the cookie. Verify with focused cases in `crates/api/routes/tests/installation.rs` and run `cargo test -p lemmy_api_routes --test installation`.
+- [ ] 1.5 Add isolation cases showing that a site `jwt` cookie or site token is rejected on installation routes and that `installation_admin_jwt` does not authorize a site API route. Also verify the `Secure` attribute follows the deployment TLS setting in the login route test. Run `cargo test -p lemmy_api_utils installation_admin` and `cargo test -p lemmy_api_routes --test installation`.
+
+## 2. Operator clients and API documentation
+
+- [ ] 2.1 Update `docker/federation/create-multisite-sites.sh` to save the login cookie in a temporary jar, send it with later requests, and remove the jar through a trap. Verify `bash -n docker/federation/create-multisite-sites.sh` passes and the script no longer parses `jwt` from JSON.
+- [ ] 2.2 Update `scripts/test_file_storage_integration.py` to capture the login `Set-Cookie` pair and send it as the installation `Cookie` header. Verify `python3 -m py_compile scripts/test_file_storage_integration.py` passes and the login handler no longer reads `json.loads(body)["jwt"]`.
+- [ ] 2.3 Rewrite `docs/installation-administration.md` examples to use a cookie jar for login and later requests. Document the `installation_admin_jwt` attributes, the token-free login body, the Bearer compatibility path, and the fact that new Bearer tokens are no longer issued. Verify every authenticated curl example uses the saved cookie and the page no longer shows `{"jwt":...}`.
+
+## 3. Vue installation administration client
+
+- [ ] 3.1 In `lemmyms-ui`, update `vue-app/src/services/installationAdmin.ts` so login returns the success response, installation requests omit `Authorization`, use `credentials: "same-origin"`, and keep the unauthorized callback only for authenticated operations. Add or update service tests for request options, login handling, logout, and unauthorized callbacks. Verify `pnpm test:vue vue-app/src/services/installationAdmin.test.ts`.
+- [ ] 3.2 In `lemmyms-ui`, update `vue-app/src/services/installationAdminSession.ts` to remove the token ref, storage key, storage helpers, and hydration path. Validate the cookie session through `/me` on load, clear memory on 401 or 403, keep memory after a failed 500 logout, and clear memory after login, logout, or password change succeeds. Verify `pnpm test:vue vue-app/src/services/installationAdminSession.test.ts`.
+- [ ] 3.3 In `lemmyms-ui`, update router, shell, view, and component tests that seeded `sessionStorage` with a token. Replace those setups with cookie-backed `/me` responses or anonymous responses and assert installation requests use same-origin credentials without an Authorization header. Verify the affected focused Vitest files and run `pnpm typecheck:vue`.
+- [ ] 3.4 In `lemmyms-ui`, create a paired OpenSpec change for `installation-administration-ui` and update `docs/installation-admin-panel.md` to describe the HttpOnly cookie, one-day session, reload validation, cross-tab behavior, and removal of `sessionStorage` and bearer headers. Verify the paired spec and documentation no longer claim the login returns a JSON token or that the panel stores one.
+
+## 4. Integration checks
+
+- [ ] 4.1 On a same-origin test deployment, sign in through `/installation/login`. Verify the response has no token body, the browser stores no installation token, `/me` works after reload, a site login cookie survives the installation login, logout clears and revokes the cookie session, and password change clears the cookie while other sessions fail.
+- [ ] 4.2 Run the updated federation site-creation script and file-storage integration test against a test stack. Verify both authenticate with cookie state and complete without extracting a token from the login body.
+- [ ] 4.3 Scan backend and frontend source for `InstallationAdminLoginResponse`, `INSTALLATION_ADMIN_TOKEN_KEY`, `installationAdminToken`, installation `Authorization` header construction, and login body `jwt` reads. Verify no runtime path remains outside tests that intentionally exercise Bearer compatibility.

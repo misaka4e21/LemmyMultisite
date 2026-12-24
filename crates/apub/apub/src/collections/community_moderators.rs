@@ -3,10 +3,14 @@ use activitypub_federation::{
   config::Data, fetch::object_id::ObjectId, kinds::collection::OrderedCollectionType,
   protocol::verification::verify_domains_match, traits::Collection,
 };
+use diesel::QueryDsl;
+use diesel_async::{AsyncConnection, RunQueryDsl};
 use lemmy_api_utils::{context::LemmyContext, utils::generate_moderators_url};
 use lemmy_apub_objects::objects::{community::ApubCommunity, person::ApubPerson};
 use lemmy_db_schema::source::community::{CommunityActions, CommunityModeratorForm};
+use lemmy_db_schema_file::{newtypes::CommunityId, schema::community as community_table};
 use lemmy_db_views_community_moderator::CommunityModeratorView;
+use lemmy_diesel_utils::connection::get_conn;
 use lemmy_utils::error::{LemmyError, LemmyResult};
 use url::Url;
 
@@ -60,37 +64,55 @@ pub(super) async fn handle_community_moderators(
   context: &Data<LemmyContext>,
 ) -> LemmyResult<()> {
   let community_id = community.id;
-  let current_moderators =
-    CommunityModeratorView::for_community(&mut context.pool(), community_id).await?;
-  // Remove old mods from database which arent in the moderators collection anymore
-  for mod_user in &current_moderators {
-    let mod_id = ObjectId::from(mod_user.moderator.ap_id.clone());
-    if !new_mods.contains(&mod_id) {
-      let community_moderator_form =
-        CommunityModeratorForm::new(mod_user.community.id, mod_user.moderator.id);
-      CommunityActions::leave(&mut context.pool(), &community_moderator_form).await?;
+  let new_instance = is_new_instance(context).await?;
+  let resolved_mods = {
+    let mut resolved = Vec::with_capacity(new_mods.len());
+    for mod_id in new_mods {
+      // Ignore errors as mod accounts might be deleted or instances unavailable.
+      resolved.push(mod_id.dereference(context).await.ok());
     }
-  }
+    resolved
+  };
 
-  // Add new mods to database which have been added to moderators collection
-  for mod_id in new_mods {
-    // Ignore errors as mod accounts might be deleted or instances unavailable.
-    let mod_user: Option<ApubPerson> = mod_id.dereference(context).await.ok();
-    if let Some(mod_user) = mod_user
-      && !current_moderators
-        .iter()
-        .any(|x| x.moderator.ap_id == mod_user.ap_id)
-    {
-      let community_moderator_form = CommunityModeratorForm::new(community.id, mod_user.id);
-      CommunityActions::join(&mut context.pool(), &community_moderator_form).await?;
-    }
+  let mut pool = context.pool();
+  let conn = &mut get_conn(&mut pool).await?;
+  conn
+    .transaction::<(), LemmyError, _>(async |conn| {
+      let _locked: CommunityId = community_table::table
+        .find(community_id)
+        .select(community_table::id)
+        .for_update()
+        .first(conn)
+        .await?;
+      let current_moderators =
+        CommunityModeratorView::for_community(&mut conn.into(), community_id).await?;
+      // Remove old mods from database which arent in the moderators collection anymore
+      for mod_user in &current_moderators {
+        let mod_id = ObjectId::from(mod_user.moderator.ap_id.clone());
+        if !new_mods.contains(&mod_id) {
+          let community_moderator_form =
+            CommunityModeratorForm::new(mod_user.community.id, mod_user.moderator.id);
+          CommunityActions::leave(&mut conn.into(), &community_moderator_form).await?;
+        }
+      }
 
-    // Only add the top mod in case of new instance
-    if is_new_instance(context).await? {
-      return Ok(());
-    }
-  }
-  Ok(())
+      // Add new mods to database which have been added to moderators collection
+      for mod_user in resolved_mods.iter().flatten() {
+        if !current_moderators
+          .iter()
+          .any(|x| x.moderator.ap_id == mod_user.ap_id)
+        {
+          let community_moderator_form = CommunityModeratorForm::new(community_id, mod_user.id);
+          CommunityActions::join(&mut conn.into(), &community_moderator_form).await?;
+        }
+        // Only add the top mod in case of new instance
+        if new_instance {
+          break;
+        }
+      }
+      Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -19,7 +19,14 @@ async fn community_use_pending(community: &Community, context: &LemmyContext) ->
   if community.local {
     return false;
   }
-  CommunityActions::check_accept_activity_in_community(&mut context.pool(), community)
-    .await
-    .is_ok()
+  let Ok(site_view) = context.site_view() else {
+    return false;
+  };
+  CommunityActions::check_accept_activity_in_community(
+    &mut context.pool(),
+    site_view.local_site.id,
+    community,
+  )
+  .await
+  .is_ok()
 }

@@ -47,6 +47,8 @@ futures = { workspace = true }
 async-trait = { workspace = true }
 either = { workspace = true }
 chrono = { workspace = true }
+diesel = { workspace = true }
+diesel-async = { workspace = true }
 
 [dev-dependencies]
 serial_test = { workspace = true }

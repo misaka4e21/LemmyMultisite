@@ -8,11 +8,13 @@ use crate::{
 use activitypub_federation::config::Data;
 use actix_web::{
   HttpRequest,
-  cookie::{Cookie, SameSite, time::Duration as CookieDuration},
+  cookie_0_18::{Cookie, SameSite, time::Duration as CookieDuration},
   http::header::Header,
 };
 use actix_web_httpauth::headers::authorization::{Authorization, Bearer};
 use chrono::{DateTime, Days, Local, TimeZone, Utc};
+use diesel::{ExpressionMethods, OptionalExtension, QueryDsl};
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use enum_map::{EnumMap, enum_map};
 use lemmy_db_schema::{
   impls::presence::community_site_exists,
@@ -45,14 +47,20 @@ use lemmy_db_schema_file::{
     CommentSortType, CommunityFollowerState, ImageMode, ListingType, PostSortType,
     RegistrationMode, VoteSettings,
   },
-  newtypes::{CommunityId, CommunityTagId, LocalSiteId, ModlogId, PostId, PostOrCommentId},
+  newtypes::{
+    CommunityId, CommunityTagId, LocalSiteId, LocalUserId, ModlogId, PostId, PostOrCommentId,
+  },
 };
 use lemmy_db_views_community_follower_approval::PendingFollowerView;
 use lemmy_db_views_community_moderator::{CommunityModeratorView, CommunityPersonBanView};
 use lemmy_db_views_local_image::LocalImageView;
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_site::SiteView;
-use lemmy_diesel_utils::{connection::DbPool, dburl::DbUrl, traits::Crud};
+use lemmy_diesel_utils::{
+  connection::{DbPool, get_conn},
+  dburl::DbUrl,
+  traits::Crud,
+};
 pub use lemmy_utils::utils::validation::password_length_check;
 use lemmy_utils::{
   CACHE_DURATION_LONG, MAX_COMMENT_DEPTH_LIMIT, cache_duration,
@@ -90,23 +98,23 @@ pub fn auth_cookie(token: &str, secure: bool, stay_logged_in: bool) -> Cookie<'s
   } else {
     CookieDuration::days(7)
   };
-  Cookie::build(AUTH_COOKIE_NAME, token.to_string())
+  Cookie::build((AUTH_COOKIE_NAME, token.to_string()))
     .path("/")
     .http_only(true)
     .same_site(SameSite::Lax)
     .secure(secure)
     .max_age(max_age)
-    .finish()
+    .build()
 }
 
 pub fn remove_auth_cookie(secure: bool) -> Cookie<'static> {
-  Cookie::build(AUTH_COOKIE_NAME, "")
+  Cookie::build((AUTH_COOKIE_NAME, ""))
     .path("/")
     .http_only(true)
     .same_site(SameSite::Lax)
     .secure(secure)
     .max_age(CookieDuration::ZERO)
-    .finish()
+    .build()
 }
 
 pub async fn is_mod_or_admin(
@@ -191,6 +199,62 @@ pub fn is_top_mod(
   } else {
     Ok(())
   }
+}
+
+async fn lock_local_user_row(conn: &mut AsyncPgConnection, local_user_id: LocalUserId) -> LemmyResult<()> {
+  use lemmy_db_schema_file::schema::local_user;
+  local_user::table
+    .filter(local_user::id.eq(local_user_id))
+    .select(local_user::id)
+    .for_update()
+    .first::<LocalUserId>(conn)
+    .await
+    .with_lemmy_type(LemmyErrorType::NotFound)?;
+  Ok(())
+}
+
+/// Lock the given local-user rows in a stable order before an authorization decision so admin
+/// role changes cannot race with community permission checks.
+pub async fn lock_local_user_rows(
+  conn: &mut AsyncPgConnection,
+  mut local_user_ids: Vec<LocalUserId>,
+) -> LemmyResult<()> {
+  local_user_ids.sort_unstable_by_key(|id| id.0);
+  local_user_ids.dedup();
+  for local_user_id in local_user_ids {
+    lock_local_user_row(conn, local_user_id).await?;
+  }
+  Ok(())
+}
+
+pub async fn read_locked_local_user_view(
+  conn: &mut AsyncPgConnection,
+  local_user_id: LocalUserId,
+) -> LemmyResult<LocalUserView> {
+  lock_local_user_row(conn, local_user_id).await?;
+  LocalUserView::read(&mut conn.into(), local_user_id).await
+}
+
+/// Lock the local user row belonging to a person on the given site, if one exists.
+pub async fn lock_local_user_by_person(
+  pool: &mut DbPool<'_>,
+  person_id: PersonId,
+  local_site_id: LocalSiteId,
+) -> LemmyResult<Option<LocalUserView>> {
+  use lemmy_db_schema_file::schema::local_user;
+  let conn = &mut get_conn(pool).await?;
+  let local_user_id = local_user::table
+    .filter(local_user::person_id.eq(person_id))
+    .filter(local_user::local_site_id.eq(local_site_id))
+    .select(local_user::id)
+    .first::<LocalUserId>(conn)
+    .await
+    .optional()?;
+  let Some(local_user_id) = local_user_id else {
+    return Ok(None);
+  };
+  lock_local_user_row(conn, local_user_id).await?;
+  Ok(Some(LocalUserView::read(&mut conn.into(), local_user_id).await?))
 }
 
 /// Updates the read comment count for a post. Usually done when reading or creating a new comment.
@@ -1177,7 +1241,7 @@ pub fn read_auth_token(req: &HttpRequest) -> LemmyResult<Option<String>> {
     Ok(Some(header.as_ref().token().to_string()))
   }
   // If that fails, try to read from cookie
-  else if let Some(cookie) = &req.cookie(AUTH_COOKIE_NAME) {
+  else if let Some(cookie) = &req.cookie_0_18(AUTH_COOKIE_NAME) {
     Ok(Some(cookie.value().to_string()))
   }
   // Otherwise, there's no auth
@@ -1186,12 +1250,9 @@ pub fn read_auth_token(req: &HttpRequest) -> LemmyResult<Option<String>> {
   }
 }
 
-/// Return the client address from the request's forwarded address fields.
+/// Return the client address using verified forwarding information only.
 pub fn client_ip(req: &HttpRequest) -> Option<IpAddr> {
-  req
-    .connection_info()
-    .realip_remote_addr()
-    .and_then(parse_client_ip)
+  lemmy_utils::client_ip::trusted_client_ip(req)
 }
 
 /// Parse an address that may include a port or a comma-separated forwarded list.

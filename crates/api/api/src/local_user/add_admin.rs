@@ -1,5 +1,10 @@
 use actix_web::web::{Data, Json};
-use lemmy_api_utils::{context::LemmyContext, notify::notify_mod_action, utils::is_admin};
+use diesel_async::AsyncConnection;
+use lemmy_api_utils::{
+  context::LemmyContext,
+  notify::notify_mod_action,
+  utils::{is_admin, lock_local_user_rows},
+};
 use lemmy_db_schema::source::{
   local_user::{LocalUser, LocalUserUpdateForm},
   modlog::{Modlog, ModlogInsertForm},
@@ -9,63 +14,73 @@ use lemmy_db_views_person::{
   PersonView,
   api::{AddAdmin, AddAdminResponse},
 };
-use lemmy_utils::error::{LemmyErrorType, LemmyResult};
+use lemmy_diesel_utils::connection::get_conn;
+use lemmy_utils::error::{LemmyError, LemmyErrorType, LemmyResult};
 
 pub async fn add_admin(
   Json(data): Json<AddAdmin>,
   context: Data<LemmyContext>,
   local_user_view: LocalUserView,
 ) -> LemmyResult<Json<AddAdminResponse>> {
-  let my_person_id = local_user_view.person.id;
-
-  // Make sure user is an admin
-  is_admin(&local_user_view)?;
-
+  let actor_local_user_id = local_user_view.local_user.id;
   let site_id = local_user_view.local_user.local_site_id;
-  let added_local_user =
-    LocalUserView::read_person_for_site(&mut context.pool(), data.person_id, site_id).await?;
-
-  // Check that you're a higher admin.
-  // Do this even if you're adding an admin (so that lower admins can't re-order higher ones)
-  LocalUser::is_higher_admin_check(&mut context.pool(), my_person_id, vec![data.person_id]).await?;
-
-  // If its an admin removal, also check that you're a higher admin
-  if !data.added {
-    // Dont allow removing the last admin
-    let admins = PersonView::list_admins(
-      None,
-      local_user_view.person.instance_id,
-      &mut context.pool(),
-    )
-    .await?;
-    if admins.len() == 1 {
-      return Err(LemmyErrorType::CannotLeaveAdmin.into());
-    }
-  }
-
-  LocalUser::update_for_site(
+  let target_local_user_id = LocalUserView::read_person_for_site(
     &mut context.pool(),
-    added_local_user.local_user.id,
+    data.person_id,
     site_id,
-    &LocalUserUpdateForm {
-      admin: Some(data.added),
-      ..Default::default()
-    },
   )
-  .await?;
-
-  // Mod tables
-  let form = ModlogInsertForm::admin_add(
-    &local_user_view.person,
-    added_local_user.person.id,
-    data.added,
-  );
-  let action = Modlog::create(&mut context.pool(), &[form]).await?;
-  notify_mod_action(action.clone(), &context);
+  .await?
+  .local_user
+  .id;
+  let tx_data = data.clone();
+  let pool = &mut context.pool();
+  let conn = &mut get_conn(pool).await?;
+  let (action, actor) = conn
+    .transaction::<(Vec<Modlog>, LocalUserView), LemmyError, _>(async |conn| {
+      lock_local_user_rows(conn, vec![actor_local_user_id, target_local_user_id]).await?;
+      let actor = LocalUserView::read(&mut conn.into(), actor_local_user_id).await?;
+      let target = LocalUserView::read(&mut conn.into(), target_local_user_id).await?;
+      if actor.local_user.local_site_id != site_id || target.local_user.local_site_id != site_id {
+        return Err(LemmyErrorType::SiteMismatch.into());
+      }
+      is_admin(&actor)?;
+      LocalUser::is_higher_admin_check(
+        &mut conn.into(),
+        actor.person.id,
+        vec![target.person.id],
+      )
+      .await?;
+      if !tx_data.added {
+        let admins = PersonView::list_admins(
+          None,
+          actor.person.instance_id,
+          &mut conn.into(),
+        )
+        .await?;
+        if admins.len() == 1 {
+          return Err(LemmyErrorType::CannotLeaveAdmin.into());
+        }
+      }
+      LocalUser::update_for_site(
+        &mut conn.into(),
+        target.local_user.id,
+        site_id,
+        &LocalUserUpdateForm {
+          admin: Some(tx_data.added),
+          ..Default::default()
+        },
+      )
+      .await?;
+      let form = ModlogInsertForm::admin_add(&actor.person, target.person.id, tx_data.added);
+      let action = Modlog::create(&mut conn.into(), &[form]).await?;
+      Ok((action, actor))
+    })
+    .await?;
+  notify_mod_action(action, &context);
 
   let admins = PersonView::list_admins(
-    Some(my_person_id),
-    local_user_view.person.instance_id,
+    Some(actor.person.id),
+    actor.person.instance_id,
     &mut context.pool(),
   )
   .await?;

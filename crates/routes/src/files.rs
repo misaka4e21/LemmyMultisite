@@ -10,7 +10,7 @@ use aws_sdk_s3::{
   config::{Credentials, Region},
   primitives::ByteStream,
 };
-use diesel::{ExpressionMethods, QueryDsl};
+use diesel::{ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use futures::StreamExt;
 use lemmy_api_utils::{
@@ -19,7 +19,9 @@ use lemmy_api_utils::{
   utils::{check_local_user_banned_or_deleted, is_admin},
 };
 use lemmy_db_schema::source::{
-  file::{FileObject, FileObjectInsertForm, FileReference, FileReferenceInsertForm},
+  file::{
+    FileDeletionQueueRow, FileObject, FileObjectInsertForm, FileReference, FileReferenceInsertForm,
+  },
   local_site::LocalSite,
 };
 use lemmy_db_schema_file::schema::{file_object, file_reference};
@@ -35,6 +37,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path as FilePath, sync::LazyLock, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
+use tracing::warn;
 use uuid::Uuid;
 
 struct FileStorage {
@@ -136,79 +139,106 @@ pub async fn upload_file(
   }
 
   let content_hash = finalize_content_hash(digest);
-  let storage_key = format!("files/{content_hash}");
-  let existing = FileObject::read_by_hash(&mut context.pool(), &content_hash).await?;
-  let object_present = if existing.is_some() {
-    match storage
-      .client
-      .head_object()
-      .bucket(&storage.bucket)
-      .key(&storage_key)
-      .send()
-      .await
-    {
-      Ok(_) => true,
-      Err(error)
-        if error
-          .raw_response()
-          .is_some_and(|response| response.status().as_u16() == 404) =>
-      {
-        false
+  let stored_size = i64::try_from(size_bytes).map_err(|_| LemmyErrorType::FileTooLarge)?;
+  let staged_storage_key = format!("files/{content_hash}/{}", Uuid::new_v4());
+  let mut staged_uploaded = false;
+  let reference = loop {
+    let mut pool = context.pool();
+    let conn = &mut get_conn(&mut pool).await?;
+    let transaction_result = conn
+      .transaction::<Option<FileReference>, LemmyError, _>(async |conn| {
+        let existing = file_object::table
+          .filter(file_object::content_hash.eq(&content_hash))
+          .for_update()
+          .first::<FileObject>(conn)
+          .await
+          .optional()?;
+        let object = if let Some(object) = existing {
+          if staged_uploaded {
+            FileDeletionQueueRow::enqueue_in_conn(conn, &staged_storage_key).await?;
+          }
+          object
+        } else if staged_uploaded {
+          let inserted = diesel::insert_into(file_object::table)
+            .values(&FileObjectInsertForm {
+              content_hash: content_hash.clone(),
+              storage_key: staged_storage_key.clone(),
+              size_bytes: stored_size,
+              content_type: content_type.clone(),
+            })
+            .on_conflict(file_object::content_hash)
+            .do_nothing()
+            .get_result::<FileObject>(conn)
+            .await
+            .optional()?;
+          if let Some(object) = inserted {
+            object
+          } else {
+            FileDeletionQueueRow::enqueue_in_conn(conn, &staged_storage_key).await?;
+            file_object::table
+              .filter(file_object::content_hash.eq(&content_hash))
+              .for_update()
+              .first::<FileObject>(conn)
+              .await?
+          }
+        } else {
+          return Ok(None);
+        };
+
+        let reference = FileReference::create(
+          &mut conn.into(),
+          &FileReferenceInsertForm {
+            public_id: Uuid::new_v4(),
+            local_site_id: site.id,
+            file_id: object.id,
+            owner_person_id: user.person.id,
+            original_filename: original_filename.clone(),
+            is_public: true,
+          },
+        )
+        .await?;
+        Ok(Some(reference))
+      })
+      .await;
+
+    match transaction_result {
+      Ok(Some(reference)) => break reference,
+      Ok(None) => {
+        let body = ByteStream::from_path(&temporary_path)
+          .await
+          .map_err(|_| LemmyErrorType::FileStorageUnavailable)?;
+        storage
+          .client
+          .put_object()
+          .bucket(&storage.bucket)
+          .key(&staged_storage_key)
+          .content_type(&content_type)
+          .body(body)
+          .send()
+          .await
+          .map_err(|error| {
+            map_storage_error(
+              error
+                .raw_response()
+                .map(|response| response.status().as_u16()),
+            )
+          })?;
+        staged_uploaded = true;
       }
       Err(error) => {
-        let status = error
-          .raw_response()
-          .map(|response| response.status().as_u16());
-        return Err(map_storage_error(status).into());
+        if staged_uploaded {
+          let _ = storage
+            .client
+            .delete_object()
+            .bucket(&storage.bucket)
+            .key(&staged_storage_key)
+            .send()
+            .await;
+        }
+        return Err(error);
       }
     }
-  } else {
-    false
   };
-  if !object_present {
-    let body = ByteStream::from_path(&temporary_path)
-      .await
-      .map_err(|_| LemmyErrorType::FileStorageUnavailable)?;
-    storage
-      .client
-      .put_object()
-      .bucket(&storage.bucket)
-      .key(&storage_key)
-      .content_type(&content_type)
-      .body(body)
-      .send()
-      .await
-      .map_err(|error| {
-        map_storage_error(
-          error
-            .raw_response()
-            .map(|response| response.status().as_u16()),
-        )
-      })?;
-  }
-
-  let (object, _) = FileObject::create_or_read(
-    &mut context.pool(),
-    &FileObjectInsertForm {
-      content_hash,
-      storage_key,
-      size_bytes: i64::try_from(size_bytes).map_err(|_| LemmyErrorType::FileTooLarge)?,
-      content_type: content_type.clone(),
-    },
-  )
-  .await?;
-  let reference = FileReference::create(
-    &mut context.pool(),
-    &FileReferenceInsertForm {
-      public_id: Uuid::new_v4(),
-      local_site_id: site.id,
-      file_id: object.id,
-      owner_person_id: user.person.id,
-      original_filename: original_filename.clone(),
-      is_public: true,
-    },
-  )
-  .await?;
   let protocol = context.settings().get_protocol_string();
   let public_url = format!(
     "{protocol}://{}/api/v4/file/{}/{}",
@@ -217,6 +247,9 @@ pub async fn upload_file(
     urlencoding::encode(&original_filename),
   );
   drop(temporary_file);
+  if let Err(error) = retry_pending_file_deletions(&context).await {
+    warn!("Failed to process file deletion queue: {error}");
+  }
 
   Ok(Json(FileUploadResponse {
     public_id: reference.public_id.to_string(),
@@ -343,59 +376,127 @@ pub async fn delete_file(
 ) -> LemmyResult<Json<SuccessResponse>> {
   let public_id = path.into_inner();
   let site = tenant.local_site();
-  let storage = STORAGE
+  STORAGE
     .as_ref()
     .ok_or(LemmyErrorType::FileStorageUnavailable)?;
+  let content_hash = {
+    let mut pool = context.pool();
+    let conn = &mut get_conn(&mut pool).await?;
+    let reference = file_reference::table
+      .filter(file_reference::local_site_id.eq(site.id))
+      .filter(file_reference::public_id.eq(public_id))
+      .first::<FileReference>(conn)
+      .await
+      .optional()?
+      .ok_or(LemmyErrorType::FileNotFound)?;
+    file_object::table
+      .find(reference.file_id)
+      .select(file_object::content_hash)
+      .first::<String>(conn)
+      .await?
+  };
+
   let mut pool = context.pool();
   let conn = &mut get_conn(&mut pool).await?;
-  conn
-    .transaction::<(), LemmyError, _>(async |conn| {
+  let queued = conn
+    .transaction::<Option<String>, LemmyError, _>(async |conn| {
+      let object = file_object::table
+        .filter(file_object::content_hash.eq(&content_hash))
+        .for_update()
+        .first::<FileObject>(conn)
+        .await
+        .optional()?;
+      let Some(object) = object else {
+        return Err(LemmyErrorType::FileNotFound.into());
+      };
       let reference = file_reference::table
         .filter(file_reference::local_site_id.eq(site.id))
         .filter(file_reference::public_id.eq(public_id))
+        .filter(file_reference::file_id.eq(object.id))
         .first::<FileReference>(conn)
-        .await?;
-      if reference.owner_person_id != user.person.id {
-        is_admin(&user)?;
+        .await
+        .optional()?
+        .ok_or(LemmyErrorType::FileNotFound)?;
+      let fresh_user = LocalUserView::read(&mut conn.into(), user.local_user.id).await?;
+      if fresh_user.local_user.local_site_id != site.id {
+        return Err(LemmyErrorType::SiteMismatch.into());
       }
-      let object = file_object::table
-        .find(reference.file_id)
-        .for_update()
-        .first::<FileObject>(conn)
-        .await?;
+      if reference.owner_person_id != fresh_user.person.id {
+        is_admin(&fresh_user)?;
+      }
       let reference_count: i64 = file_reference::table
         .filter(file_reference::file_id.eq(object.id))
         .count()
         .get_result(conn)
         .await?;
-      if is_last_file_reference(reference_count) {
-        storage
-          .client
-          .delete_object()
-          .bucket(&storage.bucket)
-          .key(&object.storage_key)
-          .send()
-          .await
-          .map_err(|error| {
-            map_storage_error(
-              error
-                .raw_response()
-                .map(|response| response.status().as_u16()),
-            )
-          })?;
-      }
-      diesel::delete(file_reference::table.find(reference.id))
+      let deleted = diesel::delete(file_reference::table.find(reference.id))
         .execute(conn)
         .await?;
+      if deleted != 1 {
+        return Err(LemmyErrorType::FileNotFound.into());
+      }
       if is_last_file_reference(reference_count) {
-        diesel::delete(file_object::table.find(object.id))
+        let deleted_object = diesel::delete(file_object::table.find(object.id))
           .execute(conn)
           .await?;
+        if deleted_object != 1 {
+          return Err(LemmyErrorType::FileStorageUnavailable.into());
+        }
+        FileDeletionQueueRow::enqueue_in_conn(conn, &object.storage_key).await?;
+        return Ok(Some(object.storage_key));
       }
-      Ok(())
+      Ok(None)
     })
     .await?;
+  if queued.is_some()
+    && let Err(error) = retry_pending_file_deletions(&context).await
+  {
+    warn!("Failed to process file deletion queue: {error}");
+  }
   Ok(Json(SuccessResponse::default()))
+}
+
+/// Delete at most one bounded batch of queued storage objects. Database state is already committed
+/// when entries are queued, so retries can never remove a live file reference.
+pub async fn retry_pending_file_deletions(context: &LemmyContext) -> LemmyResult<()> {
+  let Some(storage) = STORAGE.as_ref() else {
+    return Ok(());
+  };
+  let pending = FileDeletionQueueRow::list_pending(&mut context.pool(), 100).await?;
+  for row in pending {
+    let result = storage
+      .client
+      .delete_object()
+      .bucket(&storage.bucket)
+      .key(&row.storage_key)
+      .send()
+      .await;
+    match result {
+      Ok(_) => {
+        FileDeletionQueueRow::remove(&mut context.pool(), &row.storage_key).await?;
+      }
+      Err(error)
+        if error
+          .raw_response()
+          .is_some_and(|response| response.status().as_u16() == 404) =>
+      {
+        FileDeletionQueueRow::remove(&mut context.pool(), &row.storage_key).await?;
+      }
+      Err(error) => {
+        let status = error
+          .raw_response()
+          .map(|response| response.status().as_u16());
+        let last_error = format!("S3 DeleteObject failed with status {status:?}: {error}");
+        FileDeletionQueueRow::record_attempt(
+          &mut context.pool(),
+          &row.storage_key,
+          Some(&last_error),
+        )
+        .await?;
+      }
+    }
+  }
+  Ok(())
 }
 
 fn map_storage_error(status: Option<u16>) -> LemmyErrorType {

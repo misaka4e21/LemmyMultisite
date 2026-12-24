@@ -41,7 +41,8 @@ impl Claims {
   ) -> LemmyResult<LocalUserId> {
     let validation = Validation::default();
     let jwt_secret = &context.secret().jwt_secret;
-    let key = DecodingKey::from_secret(jwt_secret.as_ref());
+    let key = DecodingKey::from_secret(jwt_secret.as_ref())
+      .with_lemmy_type(LemmyErrorType::NotLoggedIn)?;
     let claims =
       decode::<Claims>(jwt, &key, &validation).with_lemmy_type(LemmyErrorType::NotLoggedIn)?;
     if expected_local_site_id.is_some_and(|site| site != claims.claims.local_site_id) {
@@ -67,7 +68,7 @@ impl Claims {
       local_site_id,
     };
     let secret = &context.secret().jwt_secret;
-    let key = EncodingKey::from_secret(secret.as_ref());
+    let key = EncodingKey::from_secret(secret.as_ref())?;
     Ok(encode(&Header::default(), &my_claims, &key)?.into())
   }
 

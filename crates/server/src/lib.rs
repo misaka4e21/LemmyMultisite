@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use lemmy_api::sitemap::get_sitemap;
 use lemmy_api_utils::{
   context::LemmyContext, federation_config::FederationConfigProvider, plugins::LemmyPlugins,
-  request::client_builder, send_activity::ActivityChannel,
+  request::{client_builder, public_client_builder}, send_activity::ActivityChannel,
   utils::local_site_rate_limit_to_rate_limit_config,
 };
 use lemmy_apub::collections::fetch_community_collections;
@@ -211,12 +211,16 @@ pub async fn start_lemmy_server(args: CmdArgs) -> LemmyResult<()> {
   let client = ClientBuilder::new(client_builder(&SETTINGS).build()?)
     .with(TracingMiddleware::default())
     .build();
+  let external_client = ClientBuilder::new(public_client_builder(&SETTINGS).build()?)
+    .with(TracingMiddleware::default())
+    .build();
   let pictrs_client = ClientBuilder::new(client_builder(&SETTINGS).no_proxy().build()?)
     .with(TracingMiddleware::default())
     .build();
   let base_context = LemmyContext::create(
     pool.clone(),
     client.clone(),
+    external_client,
     pictrs_client,
     secret.clone(),
     rate_limit_cell,

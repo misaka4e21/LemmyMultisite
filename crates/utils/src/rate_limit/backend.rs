@@ -140,6 +140,7 @@ impl Drop for LemmyBackend {
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used)]
 mod tests {
   use super::*;
   use crate::{

@@ -635,6 +635,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    file_deletion_queue (storage_key) {
+        storage_key -> Text,
+        queued_at -> Timestamptz,
+        attempts -> Int4,
+        last_attempt_at -> Nullable<Timestamptz>,
+        last_error -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     file_reference (id) {
         id -> Int4,
         public_id -> Uuid,
@@ -1533,6 +1543,7 @@ diesel::allow_tables_to_appear_in_same_query!(
   internal_activity_delivery,
   language,
   local_site,
+  file_deletion_queue,
   file_object,
   file_reference,
   local_site_rate_limit,

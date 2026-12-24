@@ -1,4 +1,4 @@
-use super::{ActorPath, check_community_content_fetchable};
+use super::{ActorPath, check_community_content_fetchable, validate_signed_fetch_headers};
 use crate::{
   collections::{
     community_featured::ApubCommunityFeatured, community_follower::ApubCommunityFollower,
@@ -97,6 +97,7 @@ async fn check_is_follower(
   if community.access_policy != "private" {
     return Ok(HttpResponse::BadRequest().body("must be a private community"));
   }
+  validate_signed_fetch_headers(&request)?;
   // also check for http sig so that followers are not exposed publicly
   let signing_actor =
     signing_actor::<SiteOrMultiOrCommunityOrUser>(&request, None, &context).await?;

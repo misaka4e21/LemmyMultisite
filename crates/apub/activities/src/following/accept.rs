@@ -1,5 +1,6 @@
 use crate::{
   generate_activity_id,
+  following::ensure_local_community_matches_site,
   protocol::{
     IdOrNestedObject,
     following::{accept::AcceptFollow, follow::Follow},
@@ -102,6 +103,7 @@ impl Activity for AcceptFollow {
     let follow_actor = object.actor.dereference(context).await?;
     let person = follow_actor.left().ok_or(UntranslatedError::Unreachable)?;
     let community = object.community(context).await?;
+    ensure_local_community_matches_site(&community, context)?;
 
     check_community_deleted_removed(&community)?;
     check_community_not_banned(

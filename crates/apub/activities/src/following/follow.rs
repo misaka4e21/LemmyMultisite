@@ -1,5 +1,5 @@
 use crate::{
-  following::notify_remote_mods,
+  following::{ensure_local_object_matches_site, notify_remote_mods},
   generate_activity_id,
   protocol::following::{accept::AcceptFollow, follow::Follow},
   send_lemmy_activity,
@@ -81,6 +81,7 @@ impl Activity for Follow {
   async fn receive(self, context: &Data<LemmyContext>) -> LemmyResult<()> {
     let actor = self.actor.dereference(context).await?;
     let object = self.object.dereference(context).await?;
+    ensure_local_object_matches_site(&object, context)?;
 
     let object_local = match &object {
       Left(u) => u.local,

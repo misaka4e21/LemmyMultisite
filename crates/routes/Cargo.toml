@@ -47,7 +47,7 @@ lemmy_apub_objects = { workspace = true }
 lemmy_db_schema_file = { workspace = true }
 activitypub_federation = { workspace = true }
 lemmy_email = { workspace = true }
-actix-web = { workspace = true, features = ["cookies"] }
+actix-web = { workspace = true, features = ["cookies-0_18"] }
 actix-multipart = "0.8.8"
 chrono = { workspace = true }
 futures = { workspace = true }

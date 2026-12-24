@@ -468,11 +468,30 @@ impl CommunityActions {
     for_person_id: PersonId,
   ) -> LemmyResult<UpleteCount> {
     let conn = &mut get_conn(pool).await?;
-    uplete(community_actions::table.filter(community_actions::person_id.eq(for_person_id)))
-      .set_null(community_actions::became_moderator_at)
-      .get_result(conn)
+    conn
+      .transaction::<UpleteCount, LemmyError, _>(async |conn| {
+        let community_ids = community_actions::table
+          .filter(community_actions::person_id.eq(for_person_id))
+          .filter(community_actions::became_moderator_at.is_not_null())
+          .order(community_actions::community_id.asc())
+          .select(community_actions::community_id)
+          .load::<CommunityId>(conn)
+          .await?;
+        for community_id in community_ids {
+          let _locked = community::table
+            .find(community_id)
+            .select(community::id)
+            .for_update()
+            .first::<CommunityId>(conn)
+            .await?;
+        }
+        uplete(community_actions::table.filter(community_actions::person_id.eq(for_person_id)))
+          .set_null(community_actions::became_moderator_at)
+          .get_result(conn)
+          .await
+          .with_lemmy_type(LemmyErrorType::NotFound)
+      })
       .await
-      .with_lemmy_type(LemmyErrorType::NotFound)
   }
 
   /// Removes the person from moderator roles only for communities owned by this site.
@@ -482,18 +501,33 @@ impl CommunityActions {
     local_site_id: LocalSiteId,
   ) -> LemmyResult<UpleteCount> {
     let conn = &mut get_conn(pool).await?;
-    let site_communities = community::table
-      .filter(community::origin_local_site_id.eq(local_site_id))
-      .select(community::id);
-    uplete(
-      community_actions::table
-        .filter(community_actions::person_id.eq(for_person_id))
-        .filter(community_actions::community_id.eq_any(site_communities)),
-    )
-    .set_null(community_actions::became_moderator_at)
-    .get_result(conn)
-    .await
-    .with_lemmy_type(LemmyErrorType::NotFound)
+    conn
+      .transaction::<UpleteCount, LemmyError, _>(async |conn| {
+        let site_communities = community::table
+          .filter(community::origin_local_site_id.eq(local_site_id))
+          .order(community::id.asc())
+          .select(community::id)
+          .load::<CommunityId>(conn)
+          .await?;
+        for community_id in &site_communities {
+          let _locked = community::table
+            .find(*community_id)
+            .select(community::id)
+            .for_update()
+            .first::<CommunityId>(conn)
+            .await?;
+        }
+        uplete(
+          community_actions::table
+            .filter(community_actions::person_id.eq(for_person_id))
+            .filter(community_actions::community_id.eq_any(site_communities)),
+        )
+        .set_null(community_actions::became_moderator_at)
+        .get_result(conn)
+        .await
+        .with_lemmy_type(LemmyErrorType::NotFound)
+      })
+      .await
   }
 
   pub async fn get_person_moderated_communities(
@@ -517,20 +551,23 @@ impl CommunityActions {
   /// Dont use this check for local communities.
   pub async fn check_accept_activity_in_community(
     pool: &mut DbPool<'_>,
+    local_site_id: LocalSiteId,
     remote_community: &Community,
   ) -> LemmyResult<()> {
     let conn = &mut get_conn(pool).await?;
     let remote_community_id = remote_community.id;
     let follow_action = community_actions::table
       .filter(community_actions::followed_at.is_not_null())
-      .filter(community_actions::community_id.eq(remote_community_id));
+      .filter(community_actions::community_id.eq(remote_community_id))
+      .inner_join(local_user::table.on(local_user::person_id.eq(community_actions::person_id)))
+      .filter(local_user::local_site_id.eq(local_site_id));
     let local_post = post::table
       .filter(post::community_id.eq(remote_community_id))
-      .filter(post::local);
+      .filter(post::origin_local_site_id.eq(Some(local_site_id)));
     let local_comment = comment::table
       .inner_join(post::table)
       .filter(post::community_id.eq(remote_community_id))
-      .filter(comment::local);
+      .filter(comment::origin_local_site_id.eq(Some(local_site_id)));
     select(exists(follow_action).or(exists(local_post).or(exists(local_comment))))
       .get_result::<bool>(conn)
       .await?

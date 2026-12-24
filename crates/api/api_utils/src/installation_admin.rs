@@ -38,12 +38,13 @@ impl InstallationAdminClaims {
       exp: (now + Duration::days(INSTALLATION_ADMIN_SESSION_DAYS)).timestamp(),
       scope: INSTALLATION_ADMIN_SCOPE.to_string(),
     };
-    let key = EncodingKey::from_secret(context.secret().jwt_secret.as_ref());
+    let key = EncodingKey::from_secret(context.secret().jwt_secret.as_ref())?;
     Ok(encode(&JwtHeader::default(), &claims, &key)?.into())
   }
 
   pub fn validate(jwt: &str, context: &LemmyContext) -> LemmyResult<Self> {
-    let key = DecodingKey::from_secret(context.secret().jwt_secret.as_ref());
+    let key = DecodingKey::from_secret(context.secret().jwt_secret.as_ref())
+      .map_err(|_error| LemmyErrorType::NotLoggedIn)?;
     let claims = decode::<Self>(jwt, &key, &Validation::default())
       .map_err(|_error| LemmyErrorType::NotLoggedIn)?
       .claims;
@@ -132,7 +133,7 @@ mod tests {
       exp: Utc::now().timestamp() - 3600,
       ..claims.clone()
     };
-    let key = EncodingKey::from_secret(context.secret().jwt_secret.as_ref());
+    let key = EncodingKey::from_secret(context.secret().jwt_secret.as_ref())?;
     let expired_token: SensitiveString = encode(&JwtHeader::default(), &expired, &key)?.into();
     assert!(InstallationAdminClaims::validate(&expired_token, &context).is_err());
 

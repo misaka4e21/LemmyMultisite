@@ -4,6 +4,7 @@ use std::{cmp::min, sync::LazyLock};
 cfg_select! {
   feature = "full" => {
     pub mod cache_header;
+    pub mod client_ip;
     pub mod rate_limit;
     pub mod response;
     pub mod settings;

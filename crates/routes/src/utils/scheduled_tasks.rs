@@ -1,4 +1,7 @@
-use crate::nodeinfo::{NodeInfo, NodeInfoWellKnown};
+use crate::{
+  files::retry_pending_file_deletions,
+  nodeinfo::{NodeInfo, NodeInfoWellKnown},
+};
 use activitypub_federation::config::Data;
 use chrono::{DateTime, TimeZone, Utc};
 use clokwerk::{AsyncScheduler, TimeUnits as CTimeUnits};
@@ -58,10 +61,22 @@ pub async fn setup(context: Data<LemmyContext>) -> LemmyResult<()> {
   let mut scheduler = AsyncScheduler::with_tz(Utc);
 
   retry_pending_media_deletions(&context).await;
+  if let Err(error) = retry_pending_file_deletions(&context).await {
+    warn!("Failed to retry pending file deletions: {error}");
+  }
   let media_context = context.clone();
   scheduler.every(CTimeUnits::minutes(1)).run(move || {
     let context = media_context.clone();
     async move { retry_pending_media_deletions(&context).await }
+  });
+  let file_context = context.clone();
+  scheduler.every(CTimeUnits::minutes(1)).run(move || {
+    let context = file_context.clone();
+    async move {
+      if let Err(error) = retry_pending_file_deletions(&context).await {
+        warn!("Failed to retry pending file deletions: {error}");
+      }
+    }
   });
 
   // Every 1 minute run plugin hooks

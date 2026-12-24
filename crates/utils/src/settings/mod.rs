@@ -1,6 +1,7 @@
 use crate::{error::LemmyResult, location_info};
 use anyhow::{Context, anyhow};
 use deser_hjson::from_str;
+use ipnet::IpNet;
 use std::{env, fs, sync::LazyLock};
 use structs::{PictrsConfig, Settings};
 use url::Url;
@@ -99,6 +100,19 @@ impl Settings {
       .pictrs
       .clone()
       .ok_or_else(|| anyhow!("images_disabled").into())
+  }
+
+  /// Trusted reverse proxy CIDRs. Environment configuration overrides the config file value.
+  pub fn trusted_proxies(&self) -> Vec<IpNet> {
+    env::var("LEMMY_TRUSTED_PROXIES")
+      .ok()
+      .map(|raw| {
+        raw
+          .split(',')
+          .filter_map(|value| value.trim().parse().ok())
+          .collect()
+      })
+      .unwrap_or_else(|| self.trusted_proxies.clone())
   }
 
   /// Sets a few additional config options necessary for starting lemmy

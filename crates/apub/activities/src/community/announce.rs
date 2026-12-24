@@ -208,8 +208,18 @@ async fn can_accept_activity_in_community(
     if !community.can_federate() {
       return Err(LemmyErrorType::NotFound.into());
     }
-    if !community.local {
-      CommunityActions::check_accept_activity_in_community(&mut context.pool(), community).await?
+    let local_site_id = context.site_view()?.local_site.id;
+    if community.local {
+      if community.origin_local_site_id != Some(local_site_id) {
+        return Err(LemmyErrorType::SiteMismatch.into());
+      }
+    } else {
+      CommunityActions::check_accept_activity_in_community(
+        &mut context.pool(),
+        local_site_id,
+        community,
+      )
+      .await?
     }
   }
   Ok(())

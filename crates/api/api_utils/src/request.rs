@@ -33,11 +33,18 @@ use lemmy_utils::{
 use mime::{Mime, TEXT_HTML};
 use reqwest::{
   Client, ClientBuilder, Response,
+  dns::{Addrs, Name, Resolve, Resolving},
   header::{CONTENT_TYPE, LOCATION, RANGE},
   redirect::Policy,
 };
 use reqwest_middleware::ClientWithMiddleware;
 use serde::{Deserialize, Serialize};
+use std::{
+  net::{IpAddr, SocketAddr},
+  sync::Arc,
+  time::Duration,
+};
+use tokio::net::lookup_host;
 use tracing::{info, warn};
 use url::Url;
 use urlencoding::encode;
@@ -72,6 +79,224 @@ pub fn client_builder(settings: &Settings) -> ClientBuilder {
       allow_hosts,
       !cfg!(debug_assertions),
     ))
+}
+
+/// Reject addresses which can reach internal services or are otherwise not globally routable.
+fn is_public_ip(ip: IpAddr) -> bool {
+  match ip.to_canonical() {
+    IpAddr::V4(ip) => {
+      let octets = ip.octets();
+      !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0xc0) == 0x40)
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 0x12)
+        || octets[0] >= 240)
+    }
+    IpAddr::V6(ip) => {
+      let segments = ip.segments();
+      let not_global_unicast = segments[0] & 0xe000 != 0x2000;
+      let non_public_prefix = matches!(
+        segments,
+        [0x2001, 0x0000, ..]
+          | [0x2001, 0x0002, 0x0000, ..]
+          | [0x2001, 0x0db8, ..]
+          | [0x2002, ..]
+          | [0x3fff, 0..=0x0fff, ..]
+      );
+      !(not_global_unicast
+        || non_public_prefix
+        || ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local()
+        || ip.is_multicast())
+    }
+  }
+}
+
+fn is_local_hostname(host: &str) -> bool {
+  let host = host.trim_end_matches('.').to_ascii_lowercase();
+  host.is_empty()
+    || host == "localhost"
+    || host.ends_with(".localhost")
+    || host.ends_with(".local")
+    || host.ends_with(".internal")
+    || host.ends_with(".home.arpa")
+}
+
+fn validate_public_url_shape(url: &Url) -> LemmyResult<()> {
+  if !matches!(url.scheme(), "http" | "https")
+    || !url.username().is_empty()
+    || url.password().is_some()
+    || url.fragment().is_some()
+  {
+    return Err(LemmyErrorType::InvalidUrl.into());
+  }
+
+  let expected_port = if url.scheme() == "https" { 443 } else { 80 };
+  if let Some(port) = url.port()
+    && port != expected_port
+  {
+    return Err(LemmyErrorType::InvalidUrl.into());
+  }
+
+  match url.host() {
+    Some(url::Host::Domain(domain)) if is_local_hostname(domain) => {
+      Err(LemmyErrorType::InvalidUrl.into())
+    }
+    Some(url::Host::Ipv4(ip)) if !is_public_ip(ip.into()) => {
+      Err(LemmyErrorType::InvalidIpAddress.into())
+    }
+    Some(url::Host::Ipv6(ip)) if !is_public_ip(ip.into()) => {
+      Err(LemmyErrorType::InvalidIpAddress.into())
+    }
+    Some(_) => Ok(()),
+    None => Err(LemmyErrorType::InvalidUrl.into()),
+  }
+}
+
+async fn resolve_public_host(host: &str, port: Option<u16>) -> Result<Vec<SocketAddr>, String> {
+  let host = host.trim_end_matches('.').to_ascii_lowercase();
+  if let Ok(ip) = host.parse::<IpAddr>() {
+    if !is_public_ip(ip) {
+      return Err(format!("non-public IP address {ip}"));
+    }
+    return Ok(vec![SocketAddr::new(ip, port.unwrap_or(0))]);
+  }
+
+  let addrs = lookup_host((host.as_str(), port.unwrap_or(0)))
+    .await
+    .map_err(|e| e.to_string())?
+    .collect::<Vec<_>>();
+  if addrs.is_empty() || addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+    return Err(format!("host {host} does not resolve exclusively to public IPs"));
+  }
+  Ok(addrs)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PublicOnlyDnsResolver;
+
+impl Resolve for PublicOnlyDnsResolver {
+  fn resolve(&self, name: Name) -> Resolving {
+    let host = name.as_str().trim_end_matches('.').to_owned();
+    Box::pin(async move {
+      let addrs = resolve_public_host(&host, None).await.map_err(|error| {
+        Box::new(std::io::Error::other(error)) as Box<dyn std::error::Error + Send + Sync>
+      })?;
+      Ok(Box::new(addrs.into_iter()) as Addrs)
+    })
+  }
+}
+
+/// Build a client for endpoints controlled by site admins. Unlike the federation client this
+/// client never allowlists local hosts or skips validation in debug builds, disables proxies and
+/// redirects, and validates every DNS result again at connection time.
+pub fn public_client_builder(settings: &Settings) -> ClientBuilder {
+  let _ = rustls::crypto::ring::default_provider().install_default();
+  let user_agent = format!(
+    "LemmyMS/{}; +{}",
+    *VERSION,
+    settings.get_protocol_and_hostname()
+  );
+
+  Client::builder()
+    .user_agent(user_agent)
+    .timeout(REQWEST_TIMEOUT)
+    .connect_timeout(REQWEST_TIMEOUT)
+    .redirect(Policy::none())
+    .no_proxy()
+    .dns_resolver(Arc::new(PublicOnlyDnsResolver))
+}
+
+/// Validate the syntactic parts of a user-supplied OAuth endpoint without doing network I/O.
+pub fn validate_public_url_syntax(url: &Url) -> LemmyResult<()> {
+  validate_public_url_shape(url)
+}
+
+/// Validate an OAuth endpoint before connecting. Resolution and connection-time DNS validation
+/// both reject mixed public/private DNS answers and DNS rebinding.
+pub async fn validate_public_url(url: &Url) -> LemmyResult<()> {
+  validate_public_url_shape(url)?;
+  let Some(host) = url.host_str() else {
+    return Err(LemmyErrorType::InvalidUrl.into());
+  };
+  let port = url.port_or_known_default();
+  let resolved = tokio::time::timeout(
+    Duration::from_secs(5),
+    resolve_public_host(host, port),
+  )
+  .await
+  .map_err(|_| LemmyErrorType::InvalidUrl)?
+  .map_err(|_| LemmyErrorType::InvalidIpAddress)?;
+  if resolved.is_empty() {
+    return Err(LemmyErrorType::InvalidIpAddress.into());
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+#[expect(clippy::expect_used, clippy::unwrap_used)]
+mod public_url_tests {
+  use super::{is_public_ip, validate_public_url, validate_public_url_syntax};
+  use lemmy_utils::error::LemmyErrorType;
+  use url::Url;
+
+  #[test]
+  fn rejects_non_public_literal_ips() {
+    for address in [
+      "127.0.0.1",
+      "10.0.0.1",
+      "169.254.1.1",
+      "100.64.0.1",
+      "192.0.2.1",
+      "::1",
+      "fc00::1",
+      "fe80::1",
+      "::ffff:127.0.0.1",
+      "64:ff9b::10.0.0.1",
+    ] {
+      assert!(
+        !is_public_ip(address.parse().expect("ip")),
+        "{address} must not be public"
+      );
+    }
+    assert!(is_public_ip("8.8.8.8".parse().expect("ip")));
+    assert!(is_public_ip("2606:4700:4700::1111".parse().expect("ip")));
+  }
+
+  #[test]
+  fn validates_oauth_url_shape() {
+    assert!(validate_public_url_syntax(&Url::parse("https://identity.example/token").unwrap()).is_ok());
+    for value in [
+      "ftp://identity.example/token",
+      "https://user:pass@identity.example/token",
+      "https://identity.example:8443/token",
+      "http://localhost/token",
+      "http://127.0.0.1/token",
+      "http://[::ffff:127.0.0.1]/token",
+    ] {
+      assert!(
+        validate_public_url_syntax(&Url::parse(value).unwrap()).is_err(),
+        "{value} must be rejected"
+      );
+    }
+  }
+
+  #[actix_web::test]
+  async fn rejects_local_dns_resolution() {
+    let url = Url::parse("http://localhost/token").unwrap();
+    assert_eq!(
+      validate_public_url(&url).await.unwrap_err().error_type,
+      LemmyErrorType::InvalidUrl
+    );
+  }
 }
 
 /// Fetches metadata for the given link and optionally generates thumbnail.

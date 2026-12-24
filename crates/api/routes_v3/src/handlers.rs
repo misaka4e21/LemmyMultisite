@@ -325,7 +325,7 @@ pub(crate) async fn login_v3(
   let Json(body) = convert_login_response(res)?;
   let mut response = HttpResponse::Ok();
   if let Some(jwt) = jwt {
-    response.cookie(lemmy_api_utils::utils::auth_cookie(
+    response.cookie_0_18(lemmy_api_utils::utils::auth_cookie(
       &jwt.to_string(),
       secure,
       stay_logged_in,

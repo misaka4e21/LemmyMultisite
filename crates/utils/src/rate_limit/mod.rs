@@ -115,7 +115,6 @@ impl RateLimit {
     })
   }
 
-  #[expect(clippy::expect_used)]
   pub fn set_config(&self, configs: EnumMap<ActionType, BucketConfig>) {
     self.set_config_for_site(LocalSiteId(1), configs);
   }
@@ -211,8 +210,8 @@ impl RateLimit {
 fn new_input(action_type: ActionType) -> impl Fn(&ServiceRequest) -> LemmyInputFuture + 'static {
   move |req| {
     ready({
-      let info = req.connection_info();
-      let key = raw_ip_key(info.realip_remote_addr());
+      let address = crate::client_ip::trusted_client_ip(req.request());
+      let key = raw_ip_key(address.map(|ip| ip.to_string()).as_deref());
       let (local_site_id, action_type) =
         if crate::installation::is_installation_admin_path(req.path()) {
           let action_type = match action_type {

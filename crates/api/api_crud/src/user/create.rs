@@ -8,6 +8,7 @@ use lemmy_api_utils::{
   claims::Claims,
   context::LemmyContext,
   plugins::{LemmyPlugins, plugin_hook_after, plugin_hook_before, plugin_validate_captcha},
+  request::validate_public_url,
   tenant::TenantContext,
   utils::{
     auth_cookie, check_email_verified, check_local_user_banned_or_deleted,
@@ -562,7 +563,7 @@ pub async fn authenticate_with_oauth(
 
   let mut response = HttpResponse::Ok();
   if let Some(jwt) = &login_response.jwt {
-    response.cookie(auth_cookie(
+    response.cookie_0_18(auth_cookie(
       jwt,
       tenant.scheme == "https",
       data.stay_logged_in.unwrap_or_default(),
@@ -691,15 +692,21 @@ async fn oauth_request_access_token(
     form.push(("code_verifier", code_verifier));
   }
 
+  validate_public_url(oauth_provider.token_endpoint.inner()).await?;
+
   // Request an Access Token from the OAUTH provider
   let response = context
-    .client()
+    .external_client()
     .post(oauth_provider.token_endpoint.as_str())
     .header("Accept", "application/json")
     .form(&form[..])
     .send()
     .await
-    .with_lemmy_type(LemmyErrorType::OauthTokenRequestSendFailed)?
+    .with_lemmy_type(LemmyErrorType::OauthTokenRequestSendFailed)?;
+  if response.status().is_redirection() {
+    return Err(LemmyErrorType::OauthTokenRequestErrorStatus.into());
+  }
+  let response = response
     .error_for_status()
     .with_lemmy_type(LemmyErrorType::OauthTokenRequestErrorStatus)?;
 
@@ -717,15 +724,21 @@ async fn oidc_get_user_info(
   oauth_provider: &AdminOAuthProvider,
   access_token: &str,
 ) -> LemmyResult<serde_json::Value> {
+  validate_public_url(oauth_provider.userinfo_endpoint.inner()).await?;
+
   // Request the user info from the OAUTH provider
   let response = context
-    .client()
+    .external_client()
     .get(oauth_provider.userinfo_endpoint.as_str())
     .header("Accept", "application/json")
     .bearer_auth(access_token)
     .send()
     .await
-    .with_lemmy_type(LemmyErrorType::OauthUserInfoRequestSendFailed)?
+    .with_lemmy_type(LemmyErrorType::OauthUserInfoRequestSendFailed)?;
+  if response.status().is_redirection() {
+    return Err(LemmyErrorType::OauthUserInfoErrorStatus.into());
+  }
+  let response = response
     .error_for_status()
     .with_lemmy_type(LemmyErrorType::OauthUserInfoErrorStatus)?;
 

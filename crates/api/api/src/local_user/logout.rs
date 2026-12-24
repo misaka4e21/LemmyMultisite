@@ -22,6 +22,6 @@ pub async fn logout(
   let secure = context
     .tenant()
     .is_some_and(|tenant| tenant.scheme == "https");
-  res.add_removal_cookie(&remove_auth_cookie(secure))?;
+  res.add_removal_cookie_0_18(&remove_auth_cookie(secure))?;
   Ok(res)
 }

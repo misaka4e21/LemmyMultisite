@@ -24,7 +24,7 @@ pub(crate) enum RateLimitIpAddr {
 #[expect(clippy::expect_used)]
 impl From<IpAddr> for RateLimitIpAddr {
   fn from(value: IpAddr) -> Self {
-    match value {
+    match value.to_canonical() {
       IpAddr::V4(addr) => RateLimitIpAddr::V4(addr),
       IpAddr::V6(addr) => RateLimitIpAddr::V6(
         addr.segments()[..4]

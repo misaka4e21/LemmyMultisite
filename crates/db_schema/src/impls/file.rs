@@ -1,12 +1,16 @@
 use crate::source::file::{
-  FileObject, FileObjectInsertForm, FileReference, FileReferenceInsertForm,
+  FileDeletionQueueRow, FileObject, FileObjectInsertForm, FileReference, FileReferenceInsertForm,
 };
-use diesel::{ExpressionMethods, OptionalExtension, QueryDsl, dsl::insert_into};
-use diesel_async::RunQueryDsl;
+use diesel::{
+  ExpressionMethods, OptionalExtension, QueryDsl, SelectableHelper,
+  dsl::insert_into,
+  update,
+};
+use diesel_async::{RunQueryDsl, pg::AsyncPgConnection};
 use lemmy_db_schema_file::{
   PersonId,
   newtypes::{FileId, LocalSiteId},
-  schema::{file_object, file_reference},
+  schema::{file_deletion_queue, file_object, file_reference},
 };
 use lemmy_diesel_utils::connection::{DbPool, get_conn};
 use lemmy_utils::error::{LemmyErrorExt, LemmyErrorType, LemmyResult};
@@ -125,5 +129,62 @@ impl FileReference {
       .execute(conn)
       .await
       .map_err(Into::into)
+  }
+}
+
+impl FileDeletionQueueRow {
+  pub async fn enqueue_in_conn(
+    conn: &mut AsyncPgConnection,
+    storage_key: &str,
+  ) -> LemmyResult<()> {
+    insert_into(file_deletion_queue::table)
+      .values(file_deletion_queue::storage_key.eq(storage_key))
+      .on_conflict(file_deletion_queue::storage_key)
+      .do_nothing()
+      .execute(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::CouldntCreate)?;
+    Ok(())
+  }
+
+  pub async fn list_pending(pool: &mut DbPool<'_>, limit: i64) -> LemmyResult<Vec<Self>> {
+    let conn = &mut get_conn(pool).await?;
+    file_deletion_queue::table
+      .order((
+        file_deletion_queue::queued_at.asc(),
+        file_deletion_queue::storage_key.asc(),
+      ))
+      .limit(limit)
+      .select(Self::as_select())
+      .load(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::NotFound)
+  }
+
+  pub async fn record_attempt(
+    pool: &mut DbPool<'_>,
+    storage_key: &str,
+    last_error: Option<&str>,
+  ) -> LemmyResult<usize> {
+    let conn = &mut get_conn(pool).await?;
+    update(file_deletion_queue::table.filter(file_deletion_queue::storage_key.eq(storage_key)))
+      .set((
+        file_deletion_queue::attempts.eq(file_deletion_queue::attempts + 1),
+        file_deletion_queue::last_attempt_at.eq(Some(chrono::Utc::now())),
+        file_deletion_queue::last_error.eq(last_error),
+      ))
+      .execute(conn)
+      .await
+      .with_lemmy_type(LemmyErrorType::CouldntUpdate)
+  }
+
+  pub async fn remove(pool: &mut DbPool<'_>, storage_key: &str) -> LemmyResult<usize> {
+    let conn = &mut get_conn(pool).await?;
+    diesel::delete(
+      file_deletion_queue::table.filter(file_deletion_queue::storage_key.eq(storage_key)),
+    )
+    .execute(conn)
+    .await
+    .with_lemmy_type(LemmyErrorType::Deleted)
   }
 }

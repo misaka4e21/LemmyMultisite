@@ -1,5 +1,6 @@
 use super::pictrs_placeholder_url;
 use doku::Document;
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use smart_default::SmartDefault;
 use std::{
@@ -54,6 +55,11 @@ pub struct Settings {
   pub json_logging: bool,
   /// Data for loading Lemmy plugins
   pub plugins: Vec<PluginSettings>,
+  /// Direct reverse proxy addresses/CIDRs whose single X-Forwarded-For value is trusted.
+  /// Can also be configured with comma-separated `LEMMY_TRUSTED_PROXIES`. Empty means never trust
+  /// forwarding headers and always use the connection peer address.
+  #[doku(skip)]
+  pub trusted_proxies: Vec<IpNet>,
 }
 
 impl Settings {
@@ -274,6 +280,7 @@ pub struct PluginSettings {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used)]
 mod s3_settings_tests {
   use super::{S3Config, S3Environment, resolve_s3_config};
 

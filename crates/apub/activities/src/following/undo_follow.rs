@@ -1,5 +1,5 @@
 use crate::{
-  following::notify_remote_mods,
+  following::{ensure_local_object_matches_site, notify_remote_mods},
   generate_activity_id,
   protocol::{
     IdOrNestedObject,
@@ -81,6 +81,7 @@ impl Activity for UndoFollow {
     let actor = self.actor.dereference(context).await?;
     let object = self.object.dereference(context).await?;
     let object = object.object.dereference(context).await?;
+    ensure_local_object_matches_site(&object, context)?;
 
     // Handle remote community unfollowing a local community
     if let (Right(community), Right(Left(follower))) = (&actor, &object) {

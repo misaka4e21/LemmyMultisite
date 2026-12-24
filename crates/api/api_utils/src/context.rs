@@ -1,5 +1,7 @@
 use crate::{
-  federation_config::FederationConfigProvider, request::client_builder, tenant::TenantContext,
+  federation_config::FederationConfigProvider,
+  request::{client_builder, public_client_builder},
+  tenant::TenantContext,
 };
 use activitypub_federation::config::{Data, FederationConfig};
 use lemmy_db_schema::source::secret::Secret;
@@ -18,6 +20,9 @@ use std::sync::Arc;
 pub struct LemmyContext {
   pool: ActualDbPool,
   client: Arc<ClientWithMiddleware>,
+  /// Client for admin-controlled public URLs (OAuth providers). This client forbids local and
+  /// private destinations and ignores proxy/debug exemptions.
+  external_client: Arc<ClientWithMiddleware>,
   /// Pictrs requests must bypass proxy. Unfortunately no_proxy can only be set on ClientBuilder
   /// and not on RequestBuilder, so we need a separate client here.
   pictrs_client: Arc<ClientWithMiddleware>,
@@ -31,6 +36,7 @@ impl LemmyContext {
   pub fn create(
     pool: ActualDbPool,
     client: ClientWithMiddleware,
+    external_client: ClientWithMiddleware,
     pictrs_client: ClientWithMiddleware,
     secret: Secret,
     rate_limit_cell: RateLimit,
@@ -38,6 +44,7 @@ impl LemmyContext {
     LemmyContext {
       pool,
       client: Arc::new(client),
+      external_client: Arc::new(external_client),
       pictrs_client: Arc::new(pictrs_client),
       secret: Arc::new(secret),
       rate_limit_cell,
@@ -53,6 +60,9 @@ impl LemmyContext {
   }
   pub fn client(&self) -> &ClientWithMiddleware {
     &self.client
+  }
+  pub fn external_client(&self) -> &ClientWithMiddleware {
+    &self.external_client
   }
   pub fn pictrs_client(&self) -> &ClientWithMiddleware {
     &self.pictrs_client
@@ -121,6 +131,8 @@ impl LemmyContext {
     let client = client_builder(&SETTINGS).build().expect("build client");
 
     let client = ClientBuilder::new(client).build();
+    let external_client = public_client_builder(&SETTINGS).build().expect("build public client");
+    let external_client = ClientBuilder::new(external_client).build();
     let secret = Secret {
       id: 0,
       jwt_secret: String::new().into(),
@@ -131,6 +143,7 @@ impl LemmyContext {
     let context = LemmyContext::create(
       pool,
       client.clone(),
+      external_client,
       client,
       secret,
       rate_limit_cell.clone(),

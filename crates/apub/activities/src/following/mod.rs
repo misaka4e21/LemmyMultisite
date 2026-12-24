@@ -30,7 +30,7 @@ use lemmy_db_schema::source::{
 };
 use lemmy_db_schema_file::{PersonId, newtypes::CommunityId};
 use lemmy_diesel_utils::{dburl::DbUrl, traits::Crud};
-use lemmy_utils::error::{LemmyError, LemmyResult};
+use lemmy_utils::error::{LemmyError, LemmyErrorType, LemmyResult};
 use serde::Serialize;
 
 pub(crate) mod accept;
@@ -38,6 +38,32 @@ pub(crate) mod follow;
 pub mod invitation;
 pub(crate) mod reject;
 pub(crate) mod undo_follow;
+
+pub(super) fn ensure_local_community_matches_site(
+  community: &Community,
+  context: &Data<LemmyContext>,
+) -> LemmyResult<()> {
+  if community.local && community.origin_local_site_id != Some(context.site_view()?.local_site.id) {
+    return Err(LemmyErrorType::SiteMismatch.into());
+  }
+  Ok(())
+}
+
+pub(super) fn ensure_local_object_matches_site(
+  object: &UserOrCommunityOrMulti,
+  context: &Data<LemmyContext>,
+) -> LemmyResult<()> {
+  let site_id = context.site_view()?.local_site.id;
+  let (local, origin_local_site_id) = match object {
+    Either::Left(p) => (p.local, p.origin_local_site_id),
+    Either::Right(Either::Left(c)) => (c.local, c.origin_local_site_id),
+    Either::Right(Either::Right(m)) => (m.local, m.origin_local_site_id),
+  };
+  if local && origin_local_site_id != Some(site_id) {
+    return Err(LemmyErrorType::SiteMismatch.into());
+  }
+  Ok(())
+}
 
 pub async fn send_follow(
   target: CommunityOrMulti,

@@ -46,11 +46,49 @@ pub mod site;
 
 const INCOMING_ACTIVITY_TIMEOUT: Duration = Duration::from_secs(9);
 
+fn ensure_single_header(request: &HttpRequest, name: &str) -> LemmyResult<()> {
+  if request.headers().get_all(name).count() > 1 {
+    return Err(LemmyErrorType::InvalidBodyField.into());
+  }
+  Ok(())
+}
+
+fn validate_signature_headers(request: &HttpRequest, require_signature: bool) -> LemmyResult<()> {
+  for name in ["signature", "authorization", "host", "date"] {
+    ensure_single_header(request, name)?;
+  }
+
+  let has_signature = request.headers().contains_key("signature");
+  let has_authorization = request.headers().contains_key("authorization");
+  if has_signature && has_authorization
+    || require_signature && !(has_signature || has_authorization)
+  {
+    return Err(LemmyErrorType::InvalidBodyField.into());
+  }
+  Ok(())
+}
+
+fn validate_inbox_headers(request: &HttpRequest) -> LemmyResult<()> {
+  ensure_single_header(request, "digest")?;
+  if !request.headers().contains_key("digest") {
+    return Err(LemmyErrorType::InvalidBodyField.into());
+  }
+  validate_signature_headers(request, true)
+}
+
+fn validate_signed_fetch_headers(request: &HttpRequest) -> LemmyResult<()> {
+  validate_signature_headers(request, false)
+}
+
 pub async fn shared_inbox(
   request: HttpRequest,
   body: Bytes,
   data: Data<LemmyContext>,
 ) -> LemmyResult<HttpResponse> {
+  // Reject ambiguous security headers before actor lookup and signature verification. The
+  // upstream federation library parses Digest separately from the signed header map, so
+  // duplicate or mixed headers could otherwise validate different values.
+  validate_inbox_headers(&request)?;
   let receive_fut =
     receive_activity_with_hook::<SharedInboxActivities, UserOrCommunity, LemmyContext>(
       request, body, Dummy, &data,
@@ -212,6 +250,7 @@ async fn check_community_fetchable(
     return Err(LemmyErrorType::NotFound.into());
   }
   if community.require_login {
+    validate_signed_fetch_headers(request)?;
     let signer = signing_actor::<SiteOrMultiOrCommunityOrUser>(request, None, context).await?;
     if !matches!(signer, Either::Right(Either::Left(_))) {
       return Err(LemmyErrorType::NotFound.into());
@@ -230,6 +269,7 @@ async fn check_community_content_fetchable(
   match community.access_policy.as_str() {
     "public" | "unlisted" => Ok(()),
     "private" => {
+      validate_signed_fetch_headers(request)?;
       let signing_actor =
         signing_actor::<SiteOrMultiOrCommunityOrUser>(request, None, context).await?;
       if community.local {
@@ -280,8 +320,9 @@ pub(in crate::http) fn get_instance_id(s: &SiteOrMultiOrCommunityOrUser) -> Inst
 mod tests {
   use super::{
     ActivityQuery, addresses_only_other_local_site, get_activity, is_other_local_host,
+    validate_inbox_headers, validate_signed_fetch_headers,
   };
-  use actix_web::web;
+  use actix_web::{test::TestRequest, web};
   use chrono::Utc;
   use lemmy_api_utils::context::LemmyContext;
   use lemmy_db_schema::{
@@ -289,7 +330,7 @@ mod tests {
     test_data::TestData,
   };
   use lemmy_db_schema_file::enums::ActorType;
-  use lemmy_utils::error::LemmyResult;
+  use lemmy_utils::error::{LemmyErrorType, LemmyResult};
   use serde_json::json;
   use serial_test::serial;
   use url::Url;
@@ -330,6 +371,54 @@ mod tests {
       "a.example",
       &hosts()
     ));
+  }
+
+  #[test]
+  fn rejects_duplicate_or_mixed_inbox_security_headers() {
+    let valid = TestRequest::post()
+      .insert_header(("Digest", "SHA-256=abc"))
+      .insert_header(("Signature", "sig"))
+      .to_http_request();
+    assert!(validate_inbox_headers(&valid).is_ok());
+
+    let duplicate_digest = TestRequest::post()
+      .append_header(("Digest", "SHA-256=abc"))
+      .append_header(("Digest", "SHA-256=def"))
+      .insert_header(("Signature", "sig"))
+      .to_http_request();
+    assert_eq!(
+      validate_inbox_headers(&duplicate_digest)
+        .unwrap_err()
+        .error_type,
+      LemmyErrorType::InvalidBodyField
+    );
+
+    let mixed_auth = TestRequest::post()
+      .insert_header(("Digest", "SHA-256=abc"))
+      .insert_header(("Signature", "sig"))
+      .insert_header(("Authorization", "Signature sig"))
+      .to_http_request();
+    assert_eq!(
+      validate_inbox_headers(&mixed_auth)
+        .unwrap_err()
+        .error_type,
+      LemmyErrorType::InvalidBodyField
+    );
+  }
+
+  #[test]
+  fn signed_fetch_rejects_duplicate_host() {
+    let request = TestRequest::get()
+      .insert_header(("Host", "a.example"))
+      .append_header(("Host", "b.example"))
+      .insert_header(("Signature", "sig"))
+      .to_http_request();
+    assert_eq!(
+      validate_signed_fetch_headers(&request)
+        .unwrap_err()
+        .error_type,
+      LemmyErrorType::InvalidBodyField
+    );
   }
 
   #[tokio::test]

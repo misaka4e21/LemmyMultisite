@@ -1,7 +1,11 @@
 use activitypub_federation::config::Data;
 use actix_web::web::Json;
 use chrono::Utc;
-use lemmy_api_utils::{context::LemmyContext, utils::is_admin};
+use lemmy_api_utils::{
+  context::LemmyContext,
+  request::validate_public_url_syntax,
+  utils::is_admin,
+};
 use lemmy_db_schema::source::oauth_provider::{AdminOAuthProvider, OAuthProviderUpdateForm};
 use lemmy_db_views_local_user::LocalUserView;
 use lemmy_db_views_site::api::EditOAuthProvider;
@@ -9,6 +13,7 @@ use lemmy_diesel_utils::utils::{
   diesel_required_string_update, diesel_required_url_update, diesel_string_update,
 };
 use lemmy_utils::error::LemmyError;
+use url::Url;
 
 pub async fn edit_oauth_provider(
   Json(data): Json<EditOAuthProvider>,
@@ -19,6 +24,17 @@ pub async fn edit_oauth_provider(
   is_admin(&local_user_view)?;
 
   let cloned_data = data.clone();
+  for endpoint in [
+    cloned_data.authorization_endpoint.as_deref(),
+    cloned_data.token_endpoint.as_deref(),
+    cloned_data.userinfo_endpoint.as_deref(),
+  ]
+  .into_iter()
+  .flatten()
+  .filter(|endpoint| !endpoint.is_empty())
+  {
+    validate_public_url_syntax(&Url::parse(endpoint)?)?;
+  }
   let oauth_provider_form = OAuthProviderUpdateForm {
     display_name: diesel_required_string_update(cloned_data.display_name.as_deref()),
     authorization_endpoint: diesel_required_url_update(

@@ -65,16 +65,16 @@ pub fn password_length_check(pass: &str) -> LemmyResult<()> {
   }
 }
 
+#[expect(clippy::expect_used)]
+static VALID_NON_FEDERATED_ACTOR_NAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^[\p{Han}\p{Hiragana}\p{Katakana}ー・\p{Hangul}a-zA-Z0-9_-]+$")
+    .expect("compile regex")
+});
+
 pub fn is_valid_local_actor_name(name: &str, federation_enabled: bool) -> LemmyResult<()> {
   if federation_enabled {
     return is_valid_actor_name(name);
   }
-
-  #[expect(clippy::expect_used)]
-  static VALID_NON_FEDERATED_ACTOR_NAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[\p{Han}\p{Hiragana}\p{Katakana}ー・\p{Hangul}a-zA-Z0-9_-]+$")
-      .expect("compile regex")
-  });
 
   min_length_check(name, 2, LemmyErrorType::InvalidName)?;
   max_length_check(name, ACTOR_NAME_MAX_LENGTH, LemmyErrorType::InvalidName)?;

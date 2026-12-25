@@ -409,7 +409,7 @@ pub async fn fetch_link_metadata(
 
     if is_html {
       // Can't use .text() here, because it only checks the content header, not the actual bytes
-      // https://github.com/misaka4e21/LemmyMultisite/issues/1964
+      // https://github.com/LemmyMS/LemmyMultisite/issues/1964
       // So we want to do deep inspection of the actually returned bytes but need to be careful
       // not spend too much time parsing binary data as HTML
       // only take first bytes regardless of how many bytes the server returns
@@ -503,7 +503,7 @@ fn url_for_log(url: &Url) -> Url {
 ///
 /// TODO: `federated_thumbnail` param can be removed once we federate full metadata and can
 ///       write it to db directly, without calling this function.
-///       https://github.com/misaka4e21/LemmyMultisite/issues/4598
+///       https://github.com/LemmyMS/LemmyMultisite/issues/4598
 pub async fn generate_post_link_metadata(
   post: Post,
   custom_thumbnail: Option<Url>,

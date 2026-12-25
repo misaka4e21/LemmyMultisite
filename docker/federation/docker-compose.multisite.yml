@@ -20,7 +20,7 @@ services:
           - lemmy-epsilon
 
   frontend:
-    image: ghcr.io/misaka4e21/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
+    image: ghcr.io/LemmyMS/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
     init: true
     environment:
       LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
@@ -29,7 +29,7 @@ services:
       - lemmy
 
   lemmy:
-    image: ghcr.io/misaka4e21/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
+    image: ghcr.io/LemmyMS/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
     pull_policy: always
     environment:
       LEMMY_CONFIG_LOCATION: /config/config.hjson

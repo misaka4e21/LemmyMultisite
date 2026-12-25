@@ -25,7 +25,7 @@ services:
     logging: *default-logging
 
   lemmy:
-    image: ghcr.io/misaka4e21/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
+    image: ghcr.io/LemmyMS/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
     pull_policy: always
     hostname: lemmy
     restart: unless-stopped
@@ -49,7 +49,7 @@ services:
     logging: *default-logging
 
   frontend:
-    image: ghcr.io/misaka4e21/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
+    image: ghcr.io/LemmyMS/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
     pull_policy: always
     restart: unless-stopped
     logging: *default-logging

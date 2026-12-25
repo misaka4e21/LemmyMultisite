@@ -22,7 +22,7 @@ mod handlers;
 
 pub fn config(cfg: &mut ServiceConfig, rate_limit: &RateLimit) {
   // A few additional image redirects.
-  // See https://github.com/misaka4e21/LemmyMultisite/issues/6734
+  // See https://github.com/LemmyMS/LemmyMultisite/issues/6734
   cfg
     .service(resource("/pictrs/image/{file}").route(get().to(redirect_pictrs_image)))
     .service(

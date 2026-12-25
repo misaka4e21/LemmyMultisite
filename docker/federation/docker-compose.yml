@@ -2,11 +2,11 @@ name: lemmy-federation
 
 x-ui-default: &ui-default
   init: true
-  image: ghcr.io/misaka4e21/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
+  image: ghcr.io/LemmyMS/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
   pull_policy: always
 
 x-lemmy-default: &lemmy-default
-  image: ghcr.io/misaka4e21/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
+  image: ghcr.io/LemmyMS/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
   pull_policy: always
   environment:
     RUST_BACKTRACE: "1"

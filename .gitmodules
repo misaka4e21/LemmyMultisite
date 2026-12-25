@@ -1,4 +1,4 @@
 [submodule "crates/email/translations"]
 	path = crates/email/translations
-	url = https://github.com/misaka4e21/lemmyms-translations.git
+	url = https://github.com/LemmyMS/lemmyms-translations.git
         branch = main

@@ -25,7 +25,7 @@ services:
     logging: *default-logging
 
   lemmy:
-    image: ghcr.io/misaka4e21/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
+    image: ghcr.io/LemmyMS/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
     pull_policy: always
     hostname: lemmy-test
     environment:
@@ -47,7 +47,7 @@ services:
     logging: *default-logging
 
   frontend:
-    image: ghcr.io/misaka4e21/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
+    image: ghcr.io/LemmyMS/lemmyms-ui:${LEMMY_IMAGE_TAG:-multisite}
     pull_policy: always
     init: true
     logging: *default-logging
@@ -168,7 +168,7 @@ services:
     logging: *default-logging
 
   discourse-import:
-    image: ghcr.io/misaka4e21/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
+    image: ghcr.io/LemmyMS/lemmymultisite-backend:${LEMMY_IMAGE_TAG:-multisite}
     pull_policy: always
     profiles: ["discourse-import"]
     entrypoint: ["lemmy-discourse-import"]

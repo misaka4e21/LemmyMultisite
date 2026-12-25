@@ -394,7 +394,7 @@ async fn test_application_approval() -> LemmyResult<()> {
     get_application_statuses(&context, admin_local_user_view.clone()).await?;
 
   // TODO: At this time applications do not get approved when switching to open registration, so the
-  //       numbers will not change. See https://github.com/misaka4e21/LemmyMultisite/issues/4969
+  //       numbers will not change. See https://github.com/LemmyMS/LemmyMultisite/issues/4969
   // expected_application_count = 0;
   // expected_unread_applications_len = 0;
 

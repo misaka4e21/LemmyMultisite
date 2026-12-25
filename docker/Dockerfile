@@ -66,7 +66,7 @@ COPY --from=builder --chmod=0755 /lemmy/lemmy_server /usr/local/bin
 COPY --from=builder --chmod=0755 /lemmy/lemmy-discourse-import /usr/local/bin
 
 LABEL org.opencontainers.image.authors="The LemmyMultisite Authors"
-LABEL org.opencontainers.image.source="https://github.com/misaka4e21/LemmyMultisite"
+LABEL org.opencontainers.image.source="https://github.com/LemmyMS/LemmyMultisite"
 LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 LABEL org.opencontainers.image.description="A link aggregator and forum for the fediverse"
 

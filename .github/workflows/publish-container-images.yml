@@ -38,7 +38,7 @@ jobs:
         id: backend-meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/misaka4e21/lemmymultisite-backend
+          images: ghcr.io/LemmyMS/lemmymultisite-backend
           tags: |
             type=ref,event=branch
             type=ref,event=tag

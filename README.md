@@ -1,12 +1,12 @@
 <div align="center">
 
-[![GitHub tag (latest SemVer)](https://img.shields.io/github/tag/misaka4e21/LemmyMultisite.svg)](https://github.com/misaka4e21/LemmyMultisite/releases)
-[![Build Status](https://woodpecker.join-lemmy.org/api/badges/misaka4e21/LemmyMultisite/status.svg)](https://woodpecker.join-lemmy.org/misaka4e21/LemmyMultisite)
-[![GitHub issues](https://img.shields.io/github/issues-raw/misaka4e21/LemmyMultisite.svg)](https://github.com/misaka4e21/LemmyMultisite/issues)
+[![GitHub tag (latest SemVer)](https://img.shields.io/github/tag/LemmyMS/LemmyMultisite.svg)](https://github.com/LemmyMS/LemmyMultisite/releases)
+[![Build Status](https://woodpecker.join-lemmy.org/api/badges/LemmyMS/LemmyMultisite/status.svg)](https://woodpecker.join-lemmy.org/LemmyMS/LemmyMultisite)
+[![GitHub issues](https://img.shields.io/github/issues-raw/LemmyMS/LemmyMultisite.svg)](https://github.com/LemmyMS/LemmyMultisite/issues)
 [![Docker Pulls](https://img.shields.io/docker/pulls/dessalines/lemmy.svg)](https://cloud.docker.com/repository/docker/dessalines/lemmy/)
 [![Translation status](http://weblate.join-lemmy.org/widgets/lemmy/-/lemmy/svg-badge.svg)](http://weblate.join-lemmy.org/engage/lemmy/)
-[![License](https://img.shields.io/github/license/misaka4e21/LemmyMultisite.svg)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/misaka4e21/LemmyMultisite?style=social)](https://github.com/misaka4e21/LemmyMultisite/stargazers)
+[![License](https://img.shields.io/github/license/LemmyMS/LemmyMultisite.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/LemmyMS/LemmyMultisite?style=social)](https://github.com/LemmyMS/LemmyMultisite/stargazers)
 <a href="https://endsoftwarepatents.org/innovating-without-patents"><img style="height: 20px;" src="https://static.fsf.org/nosvn/esp/logos/patent-free.svg"></a>
 
 </div>
@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://join-lemmy.org/" rel="noopener">
- <img width=200px height=200px src="https://raw.githubusercontent.com/misaka4e21/lemmyms-ui/main/src/assets/icons/favicon.svg"></a>
+ <img width=200px height=200px src="https://raw.githubusercontent.com/LemmyMS/lemmyms-ui/main/src/assets/icons/favicon.svg"></a>
 
  <h3 align="center"><a href="https://join-lemmy.org">Lemmy</a></h3>
   <p align="center">
@@ -35,11 +35,11 @@
     ·
     <a href="https://matrix.to/#/#lemmy-space:matrix.org">Matrix Chat</a>
     ·
-    <a href="https://github.com/misaka4e21/LemmyMultisite/issues">Report Bug</a>
+    <a href="https://github.com/LemmyMS/LemmyMultisite/issues">Report Bug</a>
     ·
-    <a href="https://github.com/misaka4e21/LemmyMultisite/issues">Request Feature</a>
+    <a href="https://github.com/LemmyMS/LemmyMultisite/issues">Request Feature</a>
     ·
-    <a href="https://github.com/misaka4e21/LemmyMultisite/blob/main/RELEASES.md">Releases</a>
+    <a href="https://github.com/LemmyMS/LemmyMultisite/blob/main/RELEASES.md">Releases</a>
     ·
     <a href="https://join-lemmy.org/docs/code_of_conduct.html">Code of Conduct</a>
   </p>
@@ -51,7 +51,7 @@
 | ------------------------------------------------------------ | -------------------------------------------------------- |
 | ![desktop](https://i.postimg.cc/wvYVvKjP/main-screen-2.webp) | ![mobile](https://i.postimg.cc/hjRrjFty/mobile-pic.webp) |
 
-[Lemmy](https://github.com/misaka4e21/LemmyMultisite) is similar to sites like [Reddit](https://reddit.com), [Lobste.rs](https://lobste.rs), or [Hacker News](https://news.ycombinator.com/): you subscribe to forums you're interested in, post links and discussions, then vote, and comment on them. Behind the scenes, it is very different; anyone can easily run a server, and all these servers are federated (think email), and connected to the same universe, called the [Fediverse](https://en.wikipedia.org/wiki/Fediverse).
+[Lemmy](https://github.com/LemmyMS/LemmyMultisite) is similar to sites like [Reddit](https://reddit.com), [Lobste.rs](https://lobste.rs), or [Hacker News](https://news.ycombinator.com/): you subscribe to forums you're interested in, post links and discussions, then vote, and comment on them. Behind the scenes, it is very different; anyone can easily run a server, and all these servers are federated (think email), and connected to the same universe, called the [Fediverse](https://en.wikipedia.org/wiki/Fediverse).
 
 For a link aggregator, this means a user registered on one server can subscribe to forums on any other server, and can have discussions with users registered elsewhere.
 
@@ -124,7 +124,7 @@ Lemmy is free, open-source software, meaning no advertising, monetizing, or vent
 Lemmy is made possible by a generous grant from the [NLnet foundation](https://nlnet.nl/).
 
 - [Support on Liberapay](https://liberapay.com/Lemmy).
-- [Support on Ko-fi](https://ko-fi.com/misaka4e21).
+- [Support on Ko-fi](https://ko-fi.com/LemmyMS).
 - [Support on OpenCollective](https://opencollective.com/lemmy).
 - [Support on Patreon](https://www.patreon.com/dessalines).
 
@@ -146,7 +146,7 @@ When working on an issue or pull request, you can comment with any questions you
 
 ### Translations
 
-- If you want to help with translating, take a look at [Weblate](https://weblate.join-lemmy.org/projects/lemmy/). You can also help by [translating the documentation](https://github.com/misaka4e21/LemmyMultisite-docs#adding-a-new-language).
+- If you want to help with translating, take a look at [Weblate](https://weblate.join-lemmy.org/projects/lemmy/). You can also help by [translating the documentation](https://github.com/LemmyMS/LemmyMultisite-docs#adding-a-new-language).
 
 ## Community
 
@@ -156,8 +156,8 @@ When working on an issue or pull request, you can comment with any questions you
 
 ## Code Mirrors
 
-- [GitHub](https://github.com/misaka4e21/LemmyMultisite)
-- [Codeberg](https://codeberg.org/misaka4e21/LemmyMultisite)
+- [GitHub](https://github.com/LemmyMS/LemmyMultisite)
+- [Codeberg](https://codeberg.org/LemmyMS/LemmyMultisite)
 
 ## Credits
 

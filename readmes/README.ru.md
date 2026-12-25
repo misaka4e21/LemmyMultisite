@@ -1,12 +1,12 @@
 <div align="center">
 
-![GitHub tag (latest SemVer)](https://img.shields.io/github/tag/misaka4e21/LemmyMultisite.svg)
-[![Build Status](https://cloud.drone.io/api/badges/misaka4e21/LemmyMultisite/status.svg)](https://cloud.drone.io/misaka4e21/LemmyMultisite/)
-[![GitHub issues](https://img.shields.io/github/issues-raw/misaka4e21/LemmyMultisite.svg)](https://github.com/misaka4e21/LemmyMultisite/issues)
+![GitHub tag (latest SemVer)](https://img.shields.io/github/tag/LemmyMS/LemmyMultisite.svg)
+[![Build Status](https://cloud.drone.io/api/badges/LemmyMS/LemmyMultisite/status.svg)](https://cloud.drone.io/LemmyMS/LemmyMultisite/)
+[![GitHub issues](https://img.shields.io/github/issues-raw/LemmyMS/LemmyMultisite.svg)](https://github.com/LemmyMS/LemmyMultisite/issues)
 [![Docker Pulls](https://img.shields.io/docker/pulls/dessalines/lemmy.svg)](https://cloud.docker.com/repository/docker/dessalines/lemmy/)
 [![Translation status](http://weblate.yerbamate.ml/widgets/lemmy/-/lemmy/svg-badge.svg)](http://weblate.yerbamate.ml/engage/lemmy/)
-[![License](https://img.shields.io/github/license/misaka4e21/LemmyMultisite.svg)](LICENSE)
-![GitHub stars](https://img.shields.io/github/stars/misaka4e21/LemmyMultisite?style=social)
+[![License](https://img.shields.io/github/license/LemmyMS/LemmyMultisite.svg)](LICENSE)
+![GitHub stars](https://img.shields.io/github/stars/LemmyMS/LemmyMultisite?style=social)
 [![Delightful Humane Tech](https://codeberg.org/teaserbot-labs/delightful-humane-design/raw/branch/main/humane-tech-badge.svg)](https://codeberg.org/teaserbot-labs/delightful-humane-design)
 
 </div>
@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://join-lemmy.org/" rel="noopener">
- <img width=200px height=200px src="https://raw.githubusercontent.com/misaka4e21/lemmyms-ui/main/src/assets/icons/favicon.svg"></a>
+ <img width=200px height=200px src="https://raw.githubusercontent.com/LemmyMS/lemmyms-ui/main/src/assets/icons/favicon.svg"></a>
 
  <h3 align="center"><a href="https://join-lemmy.org">Lemmy</a></h3>
   <p align="center">
@@ -33,11 +33,11 @@
     ·
     <a href="https://join-lemmy.org/docs/en/index.html">Документация</a>
     ·
-    <a href="https://github.com/misaka4e21/LemmyMultisite/issues">Сообщить об Ошибке</a>
+    <a href="https://github.com/LemmyMS/LemmyMultisite/issues">Сообщить об Ошибке</a>
     ·
-    <a href="https://github.com/misaka4e21/LemmyMultisite/issues">Запросить функционал</a>
+    <a href="https://github.com/LemmyMS/LemmyMultisite/issues">Запросить функционал</a>
     ·
-    <a href="https://github.com/misaka4e21/LemmyMultisite/blob/main/RELEASES.md">Релизы</a>
+    <a href="https://github.com/LemmyMS/LemmyMultisite/blob/main/RELEASES.md">Релизы</a>
     ·
     <a href="https://join-lemmy.org/docs/en/code_of_conduct.html">Нормы поведения</a>
   </p>
@@ -47,9 +47,9 @@
 
 | Десктоп                                                                                                         | Мобильный                                                                                                   |
 | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| ![desktop](https://raw.githubusercontent.com/misaka4e21/joinlemmy-site/main/src/assets/images/main_screen_2.webp) | ![mobile](https://raw.githubusercontent.com/misaka4e21/joinlemmy-site/main/src/assets/images/mobile_pic.webp) |
+| ![desktop](https://raw.githubusercontent.com/LemmyMS/joinlemmy-site/main/src/assets/images/main_screen_2.webp) | ![mobile](https://raw.githubusercontent.com/LemmyMS/joinlemmy-site/main/src/assets/images/mobile_pic.webp) |
 
-[Lemmy](https://github.com/misaka4e21/LemmyMultisite) это аналог таких сайтов как [Reddit](https://reddit.com), [Lobste.rs](https://lobste.rs), или [Hacker News](https://news.ycombinator.com/): вы подписываетесь на форумы, которые вас интересуют , размещаете ссылки и дискутируете, затем голосуете и комментируете их. Однако за кулисами всё совсем по-другому; любой может легко запустить сервер, и все эти серверы объединены (например электронная почта) и подключены к одной вселенной, именуемой [Федиверс](https://ru.wikipedia.org/wiki/Fediverse).
+[Lemmy](https://github.com/LemmyMS/LemmyMultisite) это аналог таких сайтов как [Reddit](https://reddit.com), [Lobste.rs](https://lobste.rs), или [Hacker News](https://news.ycombinator.com/): вы подписываетесь на форумы, которые вас интересуют , размещаете ссылки и дискутируете, затем голосуете и комментируете их. Однако за кулисами всё совсем по-другому; любой может легко запустить сервер, и все эти серверы объединены (например электронная почта) и подключены к одной вселенной, именуемой [Федиверс](https://ru.wikipedia.org/wiki/Fediverse).
 
 Для агрегатора ссылок это означает, что пользователь, зарегистрированный на одном сервере, может подписаться на форумы на любом другом сервере и может вести обсуждения с пользователями, зарегистрированными в другом месте.
 
@@ -120,13 +120,13 @@ _Примечание: API-интерфейсы WebSocket и HTTP в насто�
 
 ### Приложения
 
-- [lemmy-ui - Официальное веб приложение для lemmy](https://github.com/misaka4e21/lemmyms-ui)
+- [lemmy-ui - Официальное веб приложение для lemmy](https://github.com/LemmyMS/lemmyms-ui)
 - [Lemmur - Мобильные клиенты Lemmy для (Android, Linux, Windows)](https://github.com/LemmurOrg/lemmur)
 - [Remmel - Оригинальное приложение для iOS](https://github.com/uuttff8/Lemmy-iOS)
 
 ### Библиотеки
 
-- [lemmy-js-client](https://github.com/misaka4e21/LemmyMultisite-js-client)
+- [lemmy-js-client](https://github.com/LemmyMS/LemmyMultisite-js-client)
 - [Kotlin API ( в разработке )](https://github.com/eiknat/lemmy-client)
 - [Dart API client ( в разработке )](https://github.com/LemmurOrg/lemmy_api_client)
 
@@ -135,7 +135,7 @@ _Примечание: API-интерфейсы WebSocket и HTTP в насто�
 Lemmy - бесплатное программное обеспечение с открытым исходным кодом, что означает отсутствие рекламы, монетизации и даже венчурного капитала. Ваши пожертвования, напрямую поддерживают постоянное развитие проекта.
 
 - [Поддержать на Liberapay](https://liberapay.com/Lemmy).
-- [Поддержать на Ko-fi](https://ko-fi.com/misaka4e21).
+- [Поддержать на Ko-fi](https://ko-fi.com/LemmyMS).
 - [Поддержать на Patreon](https://www.patreon.com/dessalines).
 - [Поддержать на OpenCollective](https://opencollective.com/lemmy).
 - [Список Спонсоров](https://join-lemmy.org/sponsors).
@@ -154,7 +154,7 @@ Lemmy - бесплатное программное обеспечение с о
 
 ### Переводы
 
-Если вы хотите помочь с переводом, взгляните на [Weblate](https://weblate.yerbamate.ml/projects/lemmy/joinlemmy/ru/). Вы также можете помочь нам [перевести документацию](https://github.com/misaka4e21/LemmyMultisite-docs#adding-a-new-language).
+Если вы хотите помочь с переводом, взгляните на [Weblate](https://weblate.yerbamate.ml/projects/lemmy/joinlemmy/ru/). Вы также можете помочь нам [перевести документацию](https://github.com/LemmyMS/LemmyMultisite-docs#adding-a-new-language).
 
 ## Контакт
 
@@ -163,9 +163,9 @@ Lemmy - бесплатное программное обеспечение с о
 
 ## Зеркала с кодом
 
-- [GitHub](https://github.com/misaka4e21/LemmyMultisite)
-- [Gitea](https://yerbamate.ml/misaka4e21/LemmyMultisite)
-- [Codeberg](https://codeberg.org/misaka4e21/LemmyMultisite)
+- [GitHub](https://github.com/LemmyMS/LemmyMultisite)
+- [Gitea](https://yerbamate.ml/LemmyMS/LemmyMultisite)
+- [Codeberg](https://codeberg.org/LemmyMS/LemmyMultisite)
 
 ## Благодарность
 

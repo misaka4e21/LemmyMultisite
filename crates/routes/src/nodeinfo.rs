@@ -58,7 +58,7 @@ async fn node_info(
     software: Some(NodeInfoSoftware {
       name: Some("lemmyms".to_string()),
       version: Some(VERSION.to_string()),
-      repository: Some("https://github.com/misaka4e21/LemmyMultisite".to_string()),
+      repository: Some("https://github.com/LemmyMS/LemmyMultisite".to_string()),
       homepage: Some("https://join-lemmy.org/".to_string()),
     }),
     protocols: Some(vec!["activitypub".to_string()]),

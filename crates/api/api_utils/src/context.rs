@@ -135,7 +135,7 @@ impl LemmyContext {
     let external_client = ClientBuilder::new(external_client).build();
     let secret = Secret {
       id: 0,
-      jwt_secret: String::new().into(),
+      jwt_secret: "lemmy-test-jwt-secret-for-tests-only".to_string().into(),
     };
 
     let rate_limit_cell = RateLimit::with_debug_config();

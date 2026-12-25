@@ -1,11 +1,19 @@
 #![expect(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use actix_web::cookie_0_18::{Cookie, SameSite, time::Duration as CookieDuration};
+use actix_web::http::StatusCode;
 use actix_web::web::{Data, Json, Path, Query};
-use actix_web::{App, test};
+use actix_web::{App, HttpResponse, test};
 use chrono::{Duration, Utc};
 use lemmy_api_routes::installation::*;
 use lemmy_api_utils::{
-  context::LemmyContext, installation_admin::InstallationAdminAuth, tenant::TenantContext,
+  context::LemmyContext,
+  installation_admin::{
+    INSTALLATION_ADMIN_COOKIE_NAME, INSTALLATION_ADMIN_COOKIE_PATH,
+    INSTALLATION_ADMIN_SESSION_DAYS, InstallationAdminAuth, InstallationAdminClaims,
+    installation_admin_cookie,
+  },
+  tenant::TenantContext,
 };
 use lemmy_db_schema::source::{
   installation_admin::InstallationAdmin,
@@ -21,6 +29,13 @@ use lemmy_utils::error::LemmyResult;
 use lemmy_utils::rate_limit::RateLimit;
 use serial_test::serial;
 use uuid::Uuid;
+
+fn response_cookie(response: &HttpResponse, name: &str) -> Option<Cookie<'static>> {
+  response
+    .cookies_0_18()
+    .find(|cookie| cookie.name() == name)
+    .map(|cookie| cookie.into_owned())
+}
 
 async fn setup() -> LemmyResult<(
   Data<LemmyContext>,
@@ -120,7 +135,19 @@ async fn installation_admin_accounts_and_sessions() -> LemmyResult<()> {
       .is_err()
   );
 
-  installation_logout(auth.clone(), context.clone()).await?;
+  let logout_token = InstallationAdminClaims::generate(admin.id, auth.jti.clone(), &context)?;
+  let logout_response = installation_logout(
+    test::TestRequest::default()
+      .cookie_0_18(installation_admin_cookie(&logout_token, false))
+      .to_http_request(),
+    context.clone(),
+  )
+  .await?;
+  assert_eq!(logout_response.status(), StatusCode::OK);
+  let removal = response_cookie(&logout_response, INSTALLATION_ADMIN_COOKIE_NAME)
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotLoggedIn)?;
+  assert_eq!(removal.path(), Some(INSTALLATION_ADMIN_COOKIE_PATH));
+  assert_eq!(removal.max_age(), Some(CookieDuration::ZERO));
   assert!(
     InstallationAdminSession::read_active(&mut context.pool(), &auth.jti)
       .await?
@@ -171,7 +198,7 @@ async fn installation_admin_accounts_and_sessions() -> LemmyResult<()> {
     .await
     .is_err()
   );
-  installation_change_password(
+  let password_response = installation_change_password(
     Json(InstallationAdminPasswordChange {
       current_password: SensitiveString::from("valid-password"),
       new_password: SensitiveString::from("new-valid-password"),
@@ -181,6 +208,11 @@ async fn installation_admin_accounts_and_sessions() -> LemmyResult<()> {
     context.clone(),
   )
   .await?;
+  assert_eq!(password_response.status(), StatusCode::OK);
+  let removal = response_cookie(&password_response, INSTALLATION_ADMIN_COOKIE_NAME)
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotLoggedIn)?;
+  assert_eq!(removal.path(), Some(INSTALLATION_ADMIN_COOKIE_PATH));
+  assert_eq!(removal.max_age(), Some(CookieDuration::ZERO));
   assert!(
     InstallationAdminSession::read_active(&mut context.pool(), &jti)
       .await?
@@ -932,11 +964,18 @@ async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
   )
   .await;
   assert!(login_response.status().is_success());
+  let login_cookie = response_cookie(login_response.response(), INSTALLATION_ADMIN_COOKIE_NAME)
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotLoggedIn)?;
+  assert_eq!(login_cookie.path(), Some(INSTALLATION_ADMIN_COOKIE_PATH));
+  assert_eq!(login_cookie.http_only(), Some(true));
+  assert_eq!(login_cookie.same_site(), Some(SameSite::Lax));
+  assert_eq!(login_cookie.secure(), Some(context.settings().tls_enabled));
+  assert_eq!(
+    login_cookie.max_age(),
+    Some(CookieDuration::days(INSTALLATION_ADMIN_SESSION_DAYS))
+  );
   let login_body: serde_json::Value = test::read_body_json(login_response).await;
-  let token = login_body["jwt"]
-    .as_str()
-    .ok_or(lemmy_utils::error::LemmyErrorType::NotLoggedIn)?
-    .to_string();
+  assert!(login_body.get("jwt").is_none());
 
   let unauthorized = test::call_service(
     &app,
@@ -954,7 +993,7 @@ async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
     &app,
     test::TestRequest::get()
       .uri("/api/v4/installation/sites")
-      .insert_header(("Authorization", format!("Bearer {token}")))
+      .cookie_0_18(login_cookie.clone())
       .to_request(),
   )
   .await;
@@ -965,7 +1004,7 @@ async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
     &app,
     test::TestRequest::post()
       .uri("/api/v4/installation/sites")
-      .insert_header(("Authorization", format!("Bearer {token}")))
+      .cookie_0_18(login_cookie.clone())
       .set_json(serde_json::json!({
         "hostname": hostname,
         "site_name": "HTTP Site",
@@ -1002,7 +1041,7 @@ async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
     &app,
     test::TestRequest::put()
       .uri(&email_uri)
-      .insert_header(("Authorization", format!("Bearer {token}")))
+      .cookie_0_18(login_cookie.clone())
       .set_json(serde_json::json!({
         "smtp_connection": "smtps://user:secret@http.example:465",
         "smtp_from_address": "noreply@http.example"
@@ -1016,16 +1055,72 @@ async fn documented_http_routes_work_without_site_host() -> LemmyResult<()> {
   assert!(updated_email.get("smtp_connection").is_none());
   assert!(!updated_email.to_string().contains("user:secret"));
 
+  let installation_cookie_on_site = test::call_service(
+    &app,
+    test::TestRequest::get()
+      .uri("/api/v4/account/validate_auth")
+      .insert_header(("Host", hostname))
+      .cookie_0_18(login_cookie.clone())
+      .to_request(),
+  )
+  .await;
+  assert_eq!(installation_cookie_on_site.status(), StatusCode::UNAUTHORIZED);
+
   let remove_uri = format!("/api/v4/installation/sites/{site_id}");
   let remove_response = test::call_service(
     &app,
     test::TestRequest::delete()
       .uri(&remove_uri)
-      .insert_header(("Authorization", format!("Bearer {token}")))
+      .cookie_0_18(login_cookie.clone())
       .to_request(),
   )
   .await;
   assert!(remove_response.status().is_success());
+
+  let site_cookie_on_installation = test::call_service(
+    &app,
+    test::TestRequest::get()
+      .uri("/api/v4/installation/me")
+      .cookie_0_18(Cookie::new("jwt", login_cookie.value().to_string()))
+      .to_request(),
+  )
+  .await;
+  assert_eq!(site_cookie_on_installation.status(), StatusCode::UNAUTHORIZED);
+
+  let logout_response = test::call_service(
+    &app,
+    test::TestRequest::post()
+      .uri("/api/v4/installation/logout")
+      .cookie_0_18(login_cookie.clone())
+      .to_request(),
+  )
+  .await;
+  assert_eq!(logout_response.status(), StatusCode::OK);
+  let removal = response_cookie(logout_response.response(), INSTALLATION_ADMIN_COOKIE_NAME)
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotLoggedIn)?;
+  assert_eq!(removal.max_age(), Some(CookieDuration::ZERO));
+
+  let after_logout = test::call_service(
+    &app,
+    test::TestRequest::get()
+      .uri("/api/v4/installation/me")
+      .cookie_0_18(login_cookie.clone())
+      .to_request(),
+  )
+  .await;
+  assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+
+  let invalid_logout = test::call_service(
+    &app,
+    test::TestRequest::post()
+      .uri("/api/v4/installation/logout")
+      .to_request(),
+  )
+  .await;
+  assert_eq!(invalid_logout.status(), StatusCode::UNAUTHORIZED);
+  let removal = response_cookie(invalid_logout.response(), INSTALLATION_ADMIN_COOKIE_NAME)
+    .ok_or(lemmy_utils::error::LemmyErrorType::NotLoggedIn)?;
+  assert_eq!(removal.max_age(), Some(CookieDuration::ZERO));
 
   InstallationAdmin::delete(&mut context.pool(), admin.id).await?;
   Ok(())

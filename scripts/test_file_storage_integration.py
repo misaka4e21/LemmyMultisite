@@ -81,7 +81,7 @@ class FileStorageIntegration(unittest.TestCase):
             }
         )
 
-        status, body, _ = request(
+        status, body, headers = request(
             "/api/v4/installation/login",
             "POST",
             json.dumps(
@@ -94,11 +94,12 @@ class FileStorageIntegration(unittest.TestCase):
         )
         if status != 200:
             raise RuntimeError(f"installation admin login failed: HTTP {status}: {body[:200]!r}")
-        cls.installation_auth = {
-            "Authorization": f"Bearer {json.loads(body)['jwt']}"
-        }
+        set_cookie = headers.get("Set-Cookie")
+        if not set_cookie:
+            raise RuntimeError("installation admin login did not set a session cookie")
+        cls.installation_auth = {"Cookie": set_cookie.split(";", 1)[0]}
         cls.second_tenant_hostname = f"file-test-{uuid.uuid4().hex}.localhost"
-        cls.second_admin_username = f"file-test-{uuid.uuid4().hex[:12]}"
+        cls.second_admin_username = f"file_test_{uuid.uuid4().hex[:10]}"
         cls.second_admin_password = uuid.uuid4().hex
         status, body, _ = request(
             "/api/v4/installation/sites",
@@ -115,7 +116,7 @@ class FileStorageIntegration(unittest.TestCase):
         )
         if status != 200:
             raise RuntimeError(f"creating second test tenant failed: HTTP {status}: {body[:200]!r}")
-        cls.second_tenant_id = json.loads(body)["local_site"]["id"]
+        cls.second_tenant_id = json.loads(body)["id"]
 
     @classmethod
     def tearDownClass(cls):

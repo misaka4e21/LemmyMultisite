@@ -2,23 +2,25 @@
 
 Installation administrators manage the deployment, its sites, and installation-wide policy. They are stored in `installation_admin` and are not Fediverse actors, local users, or site administrators.
 
-All routes in this document live under `/api/v4/installation`. They do not resolve a site from the Host header, so they work without an enabled site and before the first site exists. Except for `POST /login`, every route requires an installation administrator token in `Authorization: Bearer <token>`. Installation tokens cannot call site APIs, and site session tokens cannot call installation routes.
+All routes in this document live under `/api/v4/installation`. They do not resolve a site from the Host header, so they work without an enabled site and before the first site exists. Except for `POST /login`, every route requires an installation administrator credential from the dedicated `installation_admin_jwt` cookie or an `Authorization: Bearer` token. Installation credentials cannot call site APIs, and site session credentials cannot call installation routes.
 
 ## Authentication and sessions
 
 ### Sign in
 
 ```bash
-curl -X POST http://localhost:8536/api/v4/installation/login \
+curl -c installation-admin.cookies -X POST http://localhost:8536/api/v4/installation/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"lemmy_install","password":"replace-with-a-valid-password"}'
 ```
 
-The response contains a session token.
+The login response sets a host-only `installation_admin_jwt` cookie with `Path=/api/v4/installation`, `HttpOnly`, `SameSite=Lax`, a one-day lifetime, and `Secure` when the deployment uses HTTPS. The response body does not contain a session token.
 
 ```json
-{"jwt":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."}
+{"success":true}
 ```
+
+The dedicated name and path keep the installation session separate from the site `jwt` cookie. The cookie is sent only to installation API paths. `Authorization: Bearer` remains accepted for compatibility with existing API clients, and takes precedence when both credentials are present. The login endpoint no longer issues new Bearer tokens.
 
 Login attempts are rate-limited by client IP with a stricter bucket than other installation routes.
 
@@ -26,23 +28,25 @@ Login attempts are rate-limited by client IP with a stricter bucket than other i
 
 ```bash
 curl http://localhost:8536/api/v4/installation/me \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 ### Log out
 
 ```bash
 curl -X POST http://localhost:8536/api/v4/installation/logout \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies \
+  -c installation-admin.cookies
 ```
 
-Logout revokes only the current session.
+Logout revokes only the current session and clears the installation cookie.
 
 ### Change the current password
 
 ```bash
 curl -X PUT http://localhost:8536/api/v4/installation/password \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
+  -c installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{
     "current_password": "old-valid-password",
@@ -51,21 +55,21 @@ curl -X PUT http://localhost:8536/api/v4/installation/password \
   }'
 ```
 
-Passwords must be between 10 and 60 characters. A successful password change revokes every session for the administrator, so the next request must sign in again.
+Passwords must be between 10 and 60 characters. A successful password change revokes every session for the administrator and clears the installation cookie, so the next request must sign in again.
 
 ### List, create, and delete administrators
 
 ```bash
 curl http://localhost:8536/api/v4/installation/admins \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 
 curl -X POST http://localhost:8536/api/v4/installation/admins \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{"username":"second_install","password":"another-valid-password"}'
 
 curl -X DELETE http://localhost:8536/api/v4/installation/admins/2 \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 Administrator responses never include password hashes. The system rejects deleting the currently authenticated administrator and deleting the last remaining administrator.
@@ -76,7 +80,7 @@ Administrator responses never include password hashes. The system rejects deleti
 
 ```bash
 curl http://localhost:8536/api/v4/installation/sites \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 The list includes disabled sites. Each item has the site ID, hostname, site name, `active` or `disabled` status, creation time, federation state, registration mode, safe counters, and whether SMTP is configured. SMTP connection strings are not returned.
@@ -85,14 +89,14 @@ The list includes disabled sites. Each item has the site ID, hostname, site name
 
 ```bash
 curl http://localhost:8536/api/v4/installation/sites/1 \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 ### Create a site
 
 ```bash
 curl -X POST http://localhost:8536/api/v4/installation/sites \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{
     "hostname": "b.example",
@@ -110,10 +114,10 @@ When provided, `smtp_connection` and `smtp_from_address` must pass the same SMTP
 
 ```bash
 curl -X PUT http://localhost:8536/api/v4/installation/sites/1/disable \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 
 curl -X PUT http://localhost:8536/api/v4/installation/sites/1/enable \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 Disabling a site stops request routing and background federation work while preserving its data. Enabling restores routing and worker membership without a process restart.
@@ -122,7 +126,7 @@ Disabling a site stops request routing and background federation work while pres
 
 ```bash
 curl -X PUT http://localhost:8536/api/v4/installation/sites/1/hostname \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{"hostname":"new-name.example"}'
 ```
@@ -133,7 +137,7 @@ The hostname can change only while the site has no local users, actors, communit
 
 ```bash
 curl -X PUT http://localhost:8536/api/v4/installation/sites/1/email \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{
     "smtp_connection": "smtps://user:password@smtp.example:465",
@@ -149,7 +153,7 @@ Invalid non-null connections or sender addresses are rejected before any update.
 
 ```bash
 curl -X DELETE http://localhost:8536/api/v4/installation/sites/1 \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 Removal disables the site first, then removes site-owned data and cross-site serving references in one transaction. Shared remote objects and media with remaining references stay available. The hostname is reserved and cannot be assigned again.
@@ -158,7 +162,7 @@ Removal disables the site first, then removes site-owned data and cross-site ser
 
 ```bash
 curl http://localhost:8536/api/v4/installation/removed-sites \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 ## Installation settings
@@ -167,7 +171,7 @@ curl http://localhost:8536/api/v4/installation/removed-sites \
 
 ```bash
 curl http://localhost:8536/api/v4/installation/settings \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 The response reports the installation email transport source and sender, sites that override email settings, and read-only startup summaries. Database URLs, pict-rs keys, object-storage credentials, and SMTP connection strings are omitted.
@@ -176,7 +180,7 @@ The response reports the installation email transport source and sender, sites t
 
 ```bash
 curl -X PUT http://localhost:8536/api/v4/installation/settings/email \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{
     "smtp_connection": "smtps://user:password@smtp.example:465",
@@ -192,14 +196,14 @@ Fields that are absent stay unchanged. Send `null` for a field to clear the data
 
 ```bash
 curl http://localhost:8536/api/v4/installation/denylist \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 ### Add an entry
 
 ```bash
 curl -X POST http://localhost:8536/api/v4/installation/denylist \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{
     "domain": "evil.example",
@@ -214,7 +218,7 @@ Domains are normalized to lower case and must not include a scheme, path, or por
 
 ```bash
 curl -X DELETE http://localhost:8536/api/v4/installation/denylist/1 \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 ## Media deletion queue
@@ -223,7 +227,7 @@ curl -X DELETE http://localhost:8536/api/v4/installation/denylist/1 \
 
 ```bash
 curl 'http://localhost:8536/api/v4/installation/media/deletion-queue?limit=20' \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 Each entry includes media metadata, queue time, attempt count, last attempt time, and last error. Pass the returned `next_page` value as `page_cursor` for the next page.
@@ -232,7 +236,7 @@ Each entry includes media metadata, queue time, attempt count, last attempt time
 
 ```bash
 curl -X POST http://localhost:8536/api/v4/installation/media/deletion-queue/retry \
-  -H "Authorization: Bearer $TOKEN" \
+  -b installation-admin.cookies \
   -H 'Content-Type: application/json' \
   -d '{}'
 ```
@@ -243,7 +247,7 @@ With an empty object the endpoint retries every pending entry. Supply `{"media_i
 
 ```bash
 curl 'http://localhost:8536/api/v4/installation/audit?limit=20' \
-  -H "Authorization: Bearer $TOKEN"
+  -b installation-admin.cookies
 ```
 
 Successful site lifecycle, administrator account, installation setting, denylist, and media retry actions create audit entries. Rejected actions and no-op requests do not. Entries contain the actor, action, target, time, and redacted details, and never store passwords, tokens, or SMTP credentials. Use the returned `next_page` value as `page_cursor` to continue.

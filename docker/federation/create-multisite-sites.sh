@@ -6,14 +6,17 @@ install_user="${MULTISITE_INSTALLATION_ADMIN_USERNAME:-lemmy_install}"
 install_password="${MULTISITE_INSTALLATION_ADMIN_PASSWORD:-lemmy-install-password}"
 site_password="${MULTISITE_SITE_ADMIN_PASSWORD:-lemmy-site-password}"
 
-login=$(curl --fail --silent --show-error \
+cookie_jar=$(mktemp)
+trap 'rm -f "$cookie_jar"' EXIT
+
+curl --fail --silent --show-error \
+  --cookie-jar "$cookie_jar" \
   -H 'Content-Type: application/json' \
   -d "{\"username\":\"$install_user\",\"password\":\"$install_password\"}" \
-  "$base_url/api/v4/installation/login")
-token=$(printf '%s' "$login" | python3 -c 'import json,sys; print(json.load(sys.stdin)["jwt"])')
+  "$base_url/api/v4/installation/login" >/dev/null
 
 existing=$(curl --fail --silent --show-error \
-  -H "Authorization: Bearer $token" \
+  --cookie "$cookie_jar" \
   "$base_url/api/v4/installation/sites")
 
 for site in beta gamma delta epsilon; do
@@ -23,7 +26,7 @@ for site in beta gamma delta epsilon; do
   fi
 
   curl --fail --silent --show-error \
-    -H "Authorization: Bearer $token" \
+    --cookie "$cookie_jar" \
     -H 'Content-Type: application/json' \
     -d "{\"hostname\":\"lemmy-$site\",\"site_name\":\"lemmy-$site\",\"admin_username\":\"lemmy_$site\",\"admin_password\":\"$site_password\"}" \
     "$base_url/api/v4/installation/sites" >/dev/null

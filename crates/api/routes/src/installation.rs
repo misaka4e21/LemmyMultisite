@@ -1,5 +1,5 @@
 use actix_web::{
-  HttpRequest,
+  HttpRequest, HttpResponse,
   web::{Data, Json, Path, Query},
 };
 use chrono::{Duration, Utc};
@@ -8,6 +8,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   installation_admin::{
     INSTALLATION_ADMIN_SESSION_DAYS, InstallationAdminAuth, InstallationAdminClaims,
+    installation_admin_cookie, remove_installation_admin_cookie,
   },
   request::{QueuedMediaDeletionOutcome, delete_queued_image_alias_with_outcome},
   utils::{
@@ -35,14 +36,13 @@ use lemmy_db_schema_file::newtypes::LocalSiteId;
 use lemmy_db_views_site::{
   api::SuccessResponse,
   installation::{
-    InstallationAdminCreate, InstallationAdminLogin, InstallationAdminLoginResponse,
-    InstallationAdminPasswordChange, InstallationAdminView, InstallationAuditLogParams,
-    InstallationChangeHostname, InstallationCreateSite, InstallationDenylistCreate,
-    InstallationDenylistEntryView, InstallationEmailSettingsUpdate,
-    InstallationMediaDeletionParams, InstallationMediaDeletionView, InstallationMediaRetryRequest,
-    InstallationMediaRetryResponse, InstallationRemovedSiteView, InstallationSettingSource,
-    InstallationSettingsView, InstallationSiteEmailOverrideView, InstallationSiteEmailUpdate,
-    InstallationSiteView, InstallationStartupSettingsView,
+    InstallationAdminCreate, InstallationAdminLogin, InstallationAdminPasswordChange,
+    InstallationAdminView, InstallationAuditLogParams, InstallationChangeHostname,
+    InstallationCreateSite, InstallationDenylistCreate, InstallationDenylistEntryView,
+    InstallationEmailSettingsUpdate, InstallationMediaDeletionParams, InstallationMediaDeletionView,
+    InstallationMediaRetryRequest, InstallationMediaRetryResponse, InstallationRemovedSiteView,
+    InstallationSettingSource, InstallationSettingsView, InstallationSiteEmailOverrideView,
+    InstallationSiteEmailUpdate, InstallationSiteView, InstallationStartupSettingsView,
   },
 };
 use lemmy_diesel_utils::pagination::PagedResponse;
@@ -86,7 +86,7 @@ pub async fn installation_admin_login(
   Json(data): Json<InstallationAdminLogin>,
   req: HttpRequest,
   context: Data<LemmyContext>,
-) -> LemmyResult<Json<InstallationAdminLoginResponse>> {
+) -> LemmyResult<HttpResponse> {
   let Some(admin) =
     InstallationAdmin::read_by_username(&mut context.pool(), &data.username).await?
   else {
@@ -123,15 +123,29 @@ pub async fn installation_admin_login(
   )
   .await?;
   let jwt = InstallationAdminClaims::generate(admin.id, jti, &context)?;
-  Ok(Json(InstallationAdminLoginResponse { jwt }))
+  let mut response = HttpResponse::Ok();
+  response.cookie_0_18(installation_admin_cookie(
+    &jwt,
+    context.settings().tls_enabled,
+  ));
+  Ok(response.json(SuccessResponse::default()))
 }
 
 pub async fn installation_logout(
-  admin: InstallationAdminAuth,
+  req: HttpRequest,
   context: Data<LemmyContext>,
-) -> LemmyResult<Json<SuccessResponse>> {
-  InstallationAdminSession::revoke(&mut context.pool(), &admin.jti).await?;
-  Ok(Json(SuccessResponse::default()))
+) -> LemmyResult<HttpResponse> {
+  let secure = context.settings().tls_enabled;
+  let auth = InstallationAdminAuth::authenticate(&req, context.as_ref()).await;
+  let mut response = match auth {
+    Ok(Some(admin)) => {
+      InstallationAdminSession::revoke(&mut context.pool(), &admin.jti).await?;
+      HttpResponse::Ok().json(SuccessResponse::default())
+    }
+    Ok(None) | Err(_) => HttpResponse::Unauthorized().json(LemmyErrorType::NotLoggedIn),
+  };
+  response.add_removal_cookie_0_18(&remove_installation_admin_cookie(secure))?;
+  Ok(response)
 }
 
 pub async fn installation_me(
@@ -146,7 +160,7 @@ pub async fn installation_change_password(
   Json(data): Json<InstallationAdminPasswordChange>,
   admin: InstallationAdminAuth,
   context: Data<LemmyContext>,
-) -> LemmyResult<Json<SuccessResponse>> {
+) -> LemmyResult<HttpResponse> {
   password_length_check(&data.new_password)?;
   if data.new_password != data.new_password_verify {
     return Err(LemmyErrorType::PasswordsDoNotMatch.into());
@@ -171,7 +185,11 @@ pub async fn installation_change_password(
     json!({"username": &updated.username}),
   )
   .await?;
-  Ok(Json(SuccessResponse::default()))
+  let mut response = HttpResponse::Ok().json(SuccessResponse::default());
+  response.add_removal_cookie_0_18(&remove_installation_admin_cookie(
+    context.settings().tls_enabled,
+  ))?;
+  Ok(response)
 }
 
 pub async fn installation_list_admins(

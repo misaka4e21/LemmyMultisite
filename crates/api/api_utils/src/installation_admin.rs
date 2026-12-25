@@ -1,6 +1,10 @@
 use crate::context::LemmyContext;
 use actix_web::{
-  FromRequest, HttpRequest, dev::Payload, error::ErrorUnauthorized, http::header::Header,
+  FromRequest, HttpRequest,
+  cookie_0_18::{Cookie, SameSite, time::Duration as CookieDuration},
+  dev::Payload,
+  error::ErrorUnauthorized,
+  http::header::{AUTHORIZATION, Header},
 };
 use actix_web_httpauth::headers::authorization::{Authorization, Bearer};
 use chrono::{Duration, Utc};
@@ -16,6 +20,28 @@ use std::{future::Future, pin::Pin};
 pub const INSTALLATION_ADMIN_SCOPE: &str = "installation_admin";
 pub const INSTALLATION_ADMIN_ISSUER: &str = "lemmy-installation";
 pub const INSTALLATION_ADMIN_SESSION_DAYS: i64 = 1;
+pub const INSTALLATION_ADMIN_COOKIE_NAME: &str = "installation_admin_jwt";
+pub const INSTALLATION_ADMIN_COOKIE_PATH: &str = "/api/v4/installation";
+
+pub fn installation_admin_cookie(token: &str, secure: bool) -> Cookie<'static> {
+  Cookie::build((INSTALLATION_ADMIN_COOKIE_NAME, token.to_string()))
+    .path(INSTALLATION_ADMIN_COOKIE_PATH)
+    .http_only(true)
+    .same_site(SameSite::Lax)
+    .secure(secure)
+    .max_age(CookieDuration::days(INSTALLATION_ADMIN_SESSION_DAYS))
+    .build()
+}
+
+pub fn remove_installation_admin_cookie(secure: bool) -> Cookie<'static> {
+  Cookie::build((INSTALLATION_ADMIN_COOKIE_NAME, ""))
+    .path(INSTALLATION_ADMIN_COOKIE_PATH)
+    .http_only(true)
+    .same_site(SameSite::Lax)
+    .secure(secure)
+    .max_age(CookieDuration::ZERO)
+    .build()
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct InstallationAdminClaims {
@@ -63,14 +89,25 @@ pub struct InstallationAdminAuth {
 }
 
 impl InstallationAdminAuth {
+  fn token_from_request(req: &HttpRequest) -> Option<String> {
+    if req.headers().contains_key(AUTHORIZATION) {
+      return Authorization::<Bearer>::parse(req)
+        .ok()
+        .map(|header| header.as_ref().token().to_string());
+    }
+    req
+      .cookie_0_18(INSTALLATION_ADMIN_COOKIE_NAME)
+      .map(|cookie| cookie.value().to_string())
+  }
+
   pub async fn authenticate(
     req: &HttpRequest,
     context: &LemmyContext,
   ) -> LemmyResult<Option<Self>> {
-    let Ok(header) = Authorization::<Bearer>::parse(req) else {
+    let Some(token) = Self::token_from_request(req) else {
       return Ok(None);
     };
-    let claims = InstallationAdminClaims::validate(header.as_ref().token(), context)?;
+    let claims = InstallationAdminClaims::validate(&token, context)?;
     let admin_id: i64 = claims.sub.parse()?;
     let session = InstallationAdminSession::read_active(&mut context.pool(), &claims.jti).await?;
     let Some(session) = session else {
@@ -111,10 +148,40 @@ impl FromRequest for InstallationAdminAuth {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::utils::{AUTH_COOKIE_NAME, read_auth_token};
   use actix_web::test::TestRequest;
   use lemmy_db_schema::source::installation_admin_session::InstallationAdminSessionInsertForm;
   use lemmy_utils::error::LemmyResult;
   use uuid::Uuid;
+
+  #[test]
+  fn installation_admin_cookie_attributes() {
+    let secure = installation_admin_cookie("token", true);
+    assert_eq!(secure.name(), INSTALLATION_ADMIN_COOKIE_NAME);
+    assert_eq!(secure.value(), "token");
+    assert_eq!(secure.path(), Some(INSTALLATION_ADMIN_COOKIE_PATH));
+    assert_eq!(secure.domain(), None);
+    assert_eq!(secure.http_only(), Some(true));
+    assert_eq!(secure.same_site(), Some(SameSite::Lax));
+    assert_eq!(secure.secure(), Some(true));
+    assert_eq!(
+      secure.max_age(),
+      Some(CookieDuration::days(INSTALLATION_ADMIN_SESSION_DAYS))
+    );
+
+    let insecure = installation_admin_cookie("token", false);
+    assert_eq!(insecure.secure(), Some(false));
+
+    let removal = remove_installation_admin_cookie(true);
+    assert_eq!(removal.name(), INSTALLATION_ADMIN_COOKIE_NAME);
+    assert_eq!(removal.value(), "");
+    assert_eq!(removal.path(), Some(INSTALLATION_ADMIN_COOKIE_PATH));
+    assert_eq!(removal.domain(), None);
+    assert_eq!(removal.http_only(), Some(true));
+    assert_eq!(removal.same_site(), Some(SameSite::Lax));
+    assert_eq!(removal.secure(), Some(true));
+    assert_eq!(removal.max_age(), Some(CookieDuration::ZERO));
+  }
 
   #[tokio::test]
   async fn installation_admin_claims_round_trip() -> LemmyResult<()> {
@@ -178,9 +245,50 @@ mod tests {
     let auth = InstallationAdminAuth::authenticate(&req, &context).await?;
     assert_eq!(auth.map(|a| a.id), Some(admin.id));
 
+    let cookie_req = TestRequest::default()
+      .cookie_0_18(installation_admin_cookie(&token, false))
+      .to_http_request();
+    let cookie_auth = InstallationAdminAuth::authenticate(&cookie_req, &context).await?;
+    assert_eq!(cookie_auth.map(|a| a.id), Some(admin.id));
+
+    let invalid_cookie_req = TestRequest::default()
+      .cookie_0_18(installation_admin_cookie("invalid-token", false))
+      .to_http_request();
+    assert!(
+      InstallationAdminAuth::authenticate(&invalid_cookie_req, &context)
+        .await
+        .is_err()
+    );
+
+    let invalid_bearer = TestRequest::default()
+      .cookie_0_18(installation_admin_cookie(&token, false))
+      .insert_header(("Authorization", "Bearer invalid-token"))
+      .to_http_request();
+    assert!(
+      InstallationAdminAuth::authenticate(&invalid_bearer, &context)
+        .await
+        .is_err()
+    );
+
+    let site_cookie_req = TestRequest::default()
+      .cookie_0_18(Cookie::new(AUTH_COOKIE_NAME, token.to_string()))
+      .to_http_request();
+    assert!(
+      InstallationAdminAuth::authenticate(&site_cookie_req, &context)
+        .await?
+        .is_none()
+    );
+
+    let installation_cookie_req = TestRequest::default()
+      .cookie_0_18(installation_admin_cookie(&token, false))
+      .to_http_request();
+    assert!(read_auth_token(&installation_cookie_req)?.is_none());
+
     InstallationAdminSession::revoke(&mut context.pool(), &jti).await?;
     let after = InstallationAdminAuth::authenticate(&req, &context).await?;
     assert!(after.is_none());
+    let after_cookie = InstallationAdminAuth::authenticate(&cookie_req, &context).await?;
+    assert!(after_cookie.is_none());
 
     // Deleting an administrator also invalidates its sessions and tokens.
     let deleted_admin = InstallationAdmin::create(

@@ -29,6 +29,9 @@ ARG CI_PIPELINE_EVENT
 ARG TARGETPLATFORM
 
 COPY --from=planner /lemmy/recipe.json recipe.json
+# Cargo patch entries point at local crates under vendor/, so they must be
+# present in the builder stage before cargo-chef resolves the recipe.
+COPY vendor ./vendor
 # Build dependencies - this is the caching Docker layer!
 RUN if [ "${RUST_RELEASE_MODE}" = "release" ]; \
   then \

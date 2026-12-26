@@ -59,6 +59,7 @@ use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::{
   connection::{DbPool, get_conn},
   dburl::DbUrl,
+  sensitive::SensitiveString,
   traits::Crud,
 };
 pub use lemmy_utils::utils::validation::password_length_check;
@@ -86,6 +87,7 @@ use std::{
   str::FromStr,
   sync::LazyLock,
 };
+use tokio::task::spawn_blocking;
 use totp_rs::{Secret, Totp};
 use url::{ParseError, Url};
 use urlencoding::encode;
@@ -189,7 +191,14 @@ pub fn is_top_mod(
   community_mods: &[CommunityModeratorView],
 ) -> LemmyResult<()> {
   check_local_user_banned_or_deleted(local_user_view)?;
-  if local_user_view.person.id
+  is_top_mod_person(&local_user_view.person, community_mods)
+}
+
+pub fn is_top_mod_person(
+  person: &Person,
+  community_mods: &[CommunityModeratorView],
+) -> LemmyResult<()> {
+  if person.id
     != community_mods
       .first()
       .map(|cm| cm.moderator.id)
@@ -298,6 +307,24 @@ pub fn check_email_verified(
     && !local_user_view.local_user.email_verified
   {
     return Err(LemmyErrorType::EmailNotVerified.into());
+  }
+  Ok(())
+}
+
+/// Verify a user's password against the stored hash, and return an error if it is incorrect.
+pub async fn check_password_correct(
+  local_user_view: &LocalUserView,
+  password: SensitiveString,
+) -> LemmyResult<()> {
+  if let Some(password_encrypted) = local_user_view.local_user.password_encrypted.clone() {
+    let stored_hash = password_encrypted.into_inner();
+    let valid = spawn_blocking(move || {
+      lemmy_db_schema::impls::password::verify_password(&password, &stored_hash)
+    })
+    .await?;
+    if !valid {
+      return Err(LemmyErrorType::IncorrectLogin.into());
+    }
   }
   Ok(())
 }

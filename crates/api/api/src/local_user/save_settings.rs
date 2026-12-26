@@ -23,7 +23,6 @@ use lemmy_diesel_utils::{
   traits::Crud,
   utils::{diesel_opt_number_update, diesel_string_update},
 };
-use lemmy_email::account::send_verification_email;
 use lemmy_utils::{
   error::{LemmyErrorType, LemmyResult},
   utils::{
@@ -34,7 +33,6 @@ use lemmy_utils::{
     },
   },
 };
-use std::ops::Deref;
 
 pub async fn save_user_settings(
   Json(data): Json<SaveUserSettings>,
@@ -75,33 +73,6 @@ pub async fn save_user_settings(
   }
   let name = data.username.clone();
   let matrix_user_id = diesel_string_update(data.matrix_user_id.as_deref());
-  let email_deref = data.email.as_deref().map(str::to_lowercase);
-  let email = diesel_string_update(email_deref.as_deref());
-
-  if let Some(Some(email)) = email.clone() {
-    let previous_email = local_user_view.local_user.email.clone().unwrap_or_default();
-    // if email was changed, check that it is not taken and send verification mail
-    if previous_email.deref() != email {
-      LocalUser::check_is_email_taken(&mut context.pool(), local_site.id, &email).await?;
-      send_verification_email(
-        &local_site,
-        &local_user_view,
-        email.into(),
-        &mut context.pool(),
-        context.settings(),
-      )
-      .await?;
-    }
-  }
-
-  // When the site requires email, make sure email is not Some(None). IE, an overwrite to a None
-  // value
-  if let Some(email) = &email
-    && email.is_none()
-    && local_site.email_verification_required
-  {
-    return Err(LemmyErrorType::EmailRequired.into());
-  }
 
   if let Some(Some(bio)) = &bio {
     is_valid_bio_field(bio)?;
@@ -172,7 +143,6 @@ pub async fn save_user_settings(
   }
 
   let local_user_form = LocalUserUpdateForm {
-    email,
     show_avatars: data.show_avatars,
     show_media: data.show_media,
     low_bandwidth_mode: data.low_bandwidth_mode,

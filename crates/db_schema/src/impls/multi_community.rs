@@ -7,6 +7,7 @@ use crate::{
     multi_community::{
       MultiCommunity, MultiCommunityEntry, MultiCommunityEntryForm, MultiCommunityFollow,
       MultiCommunityFollowForm, MultiCommunityInsertForm, MultiCommunityUpdateForm,
+      MultiCommunityUpsertForm,
     },
   },
   traits::ApubActor,
@@ -89,7 +90,7 @@ impl Crud for MultiCommunity {
 }
 
 impl MultiCommunity {
-  pub async fn upsert(pool: &mut DbPool<'_>, form: &MultiCommunityInsertForm) -> LemmyResult<Self> {
+  pub async fn upsert(pool: &mut DbPool<'_>, form: &MultiCommunityUpsertForm) -> LemmyResult<Self> {
     let conn = &mut get_conn(pool).await?;
 
     conn

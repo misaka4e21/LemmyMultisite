@@ -3,8 +3,12 @@ use crate::{
   protocol::{group::Group, tags::ApubCommunityTag},
   utils::{
     functions::{
-      GetActorType, check_apub_id_valid_with_strictness, community_visibility,
-      read_from_string_or_source_opt, verify_domains_match_opt,
+      GetActorType,
+      apub_timestamp_or_now,
+      check_apub_id_valid_with_strictness,
+      community_visibility,
+      read_from_string_or_source_opt,
+      verify_domains_match_opt,
     },
     markdown_links::markdown_rewrite_remote_links_opt,
     protocol::{AttributedTo, ImageObject, LanguageTag, Source},
@@ -128,7 +132,7 @@ impl Object for ApubCommunity {
       outbox: generate_outbox_url(&self.ap_id)?.into(),
       followers: self.followers_url.clone().map(Into::into),
       endpoints: None,
-      public_key: self.public_key(),
+      public_key: Some(self.public_key()),
       language,
       published: Some(self.published_at),
       updated: self.updated_at,
@@ -160,7 +164,22 @@ impl Object for ApubCommunity {
     verify_domains_match(expected_domain, group.id.inner())?;
     verify_domains_match(group.id.inner(), &group.outbox)?;
     verify_domains_match(group.id.inner(), &group.inbox)?;
+    if let Some(endpoints) = &group.endpoints {
+      verify_domains_match(group.id.inner(), &endpoints.shared_inbox)?;
+    }
+    if let Some(public_key) = &group.public_key {
+      verify_domains_match(group.id.inner(), &public_key.owner)?;
+    }
     verify_domains_match_opt(group.id.inner(), &group.followers)?;
+    verify_domains_match_opt(group.id.inner(), &group.featured)?;
+    verify_domains_match_opt(
+      group.id.inner(),
+      &group
+        .attributed_to
+        .clone()
+        .and_then(AttributedTo::url)
+        .map(Into::into),
+    )?;
     verify_domains_match_opt(group.id.inner(), &group.featured)?;
 
     // Doesnt call verify_is_remote_object() because the community might be edited by a
@@ -252,13 +271,13 @@ impl Object for ApubCommunity {
       comment_downvotes: Some(group.comment_downvotes.unwrap_or_default()),
       instance_id,
       name,
-      public_key: Some(group.public_key.public_key_pem.clone()),
+      public_key: group.public_key.as_ref().map(|k| k.public_key_pem.clone()),
       ..Default::default()
     };
     let languages =
       LanguageTag::to_language_id_multiple(group.language.clone(), &mut context.pool()).await?;
 
-    let timestamp = group.updated.or(group.published).unwrap_or_else(Utc::now);
+    let timestamp = apub_timestamp_or_now(group.published, group.updated);
     let community = Community::upsert_apub(&mut context.pool(), timestamp, &form).await?;
     ensure_community_site(
       &mut context.pool(),

@@ -1,7 +1,11 @@
 use crate::{
   protocol::private_message::{PrivateMessage, PrivateMessageType},
   utils::{
-    functions::{check_apub_id_valid_with_strictness, read_from_string_or_source},
+    functions::{
+      apub_timestamp_or_now,
+      check_apub_id_valid_with_strictness,
+      read_from_string_or_source,
+    },
     markdown_links::markdown_rewrite_remote_links,
     protocol::Source,
   },
@@ -14,7 +18,6 @@ use activitypub_federation::{
   },
   traits::Object,
 };
-use chrono::Utc;
 use lemmy_api_utils::{
   context::LemmyContext,
   notify::notify_private_message,
@@ -169,7 +172,7 @@ impl Object for ApubPrivateMessage {
       origin_local_site_id: None,
     };
     form = plugin_hook_before("federated_private_message_before_receive", form).await?;
-    let timestamp = note.updated.or(note.published).unwrap_or_else(Utc::now);
+    let timestamp = apub_timestamp_or_now(note.published, note.updated);
     let pm = DbPrivateMessage::upsert_apub(&mut context.pool(), timestamp, &form).await?;
     ensure_private_message_site(
       &mut context.pool(),

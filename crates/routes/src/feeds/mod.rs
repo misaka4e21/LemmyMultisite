@@ -199,6 +199,9 @@ async fn get_feed_user(
   context: web::Data<LemmyContext>,
   tenant: TenantContext,
 ) -> Result<HttpResponse, Error> {
+  let site_view = tenant.site_view.clone();
+  check_private_instance(&None, &site_view.local_site)?;
+
   let (name, domain) = split_name(&name);
 
   let person = Person::read_from_name(
@@ -211,8 +214,6 @@ async fn get_feed_user(
   .await?
   .ok_or(ErrorBadRequest("not_found"))?;
 
-  let site_view = tenant.site_view.clone();
-  check_private_instance(&None, &site_view.local_site)?;
   let lang = get_lang_or_negotiate(&req, &context).await?;
 
   let content = PersonContentCombinedQuery {
@@ -269,6 +270,9 @@ async fn get_feed_community(
   context: web::Data<LemmyContext>,
   tenant: TenantContext,
 ) -> Result<HttpResponse, Error> {
+  let site_view = tenant.site_view.clone();
+  check_private_instance(&None, &site_view.local_site)?;
+
   let (name, domain) = split_name(&name);
   let community = Community::read_from_name(
     &mut context.pool(),
@@ -284,8 +288,6 @@ async fn get_feed_community(
     return Err(ErrorBadRequest("not_found"));
   }
 
-  let site_view = tenant.site_view.clone();
-  check_private_instance(&None, &site_view.local_site)?;
   let lang = get_lang_or_negotiate(&req, &context).await?;
 
   let posts = PostQuery {
@@ -324,6 +326,9 @@ async fn get_feed_multi_community(
   context: web::Data<LemmyContext>,
   tenant: TenantContext,
 ) -> Result<HttpResponse, Error> {
+  let site_view = tenant.site_view.clone();
+  check_private_instance(&None, &site_view.local_site)?;
+
   let (name, domain) = split_name(&name);
   let multi_community = MultiCommunity::read_from_name(
     &mut context.pool(),
@@ -335,8 +340,6 @@ async fn get_feed_multi_community(
   .await?
   .ok_or(ErrorBadRequest("not_found"))?;
 
-  let site_view = tenant.site_view.clone();
-  check_private_instance(&None, &site_view.local_site)?;
   let lang = get_lang_or_negotiate(&req, &context).await?;
 
   let posts = PostQuery {

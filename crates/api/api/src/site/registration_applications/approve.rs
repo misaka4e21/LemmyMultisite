@@ -66,6 +66,18 @@ where
   }
 
   let pool = &mut context.pool();
+
+  // Read the application view, which includes the user it belongs to
+  let registration_application = RegistrationApplicationView::read(pool, site_id, app_id).await?;
+
+  // An admin can only approve or deny the application of an admin below them
+  LocalUser::is_higher_admin_check(
+    pool,
+    local_user_view.person.id,
+    vec![registration_application.creator.id],
+  )
+  .await?;
+
   let conn = &mut get_conn(pool).await?;
   let tx_data = data.clone();
   let approved_user_id = conn

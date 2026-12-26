@@ -3841,6 +3841,7 @@ dependencies = [
  "actix-web-httpauth",
  "anyhow",
  "async-trait",
+ "bcrypt",
  "chrono",
  "derive-new",
  "diesel",

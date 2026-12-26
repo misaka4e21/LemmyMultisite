@@ -110,3 +110,4 @@ pub async fn login(
     registration_created: false,
   }))
 }
+

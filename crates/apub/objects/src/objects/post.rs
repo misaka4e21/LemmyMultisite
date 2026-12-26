@@ -5,8 +5,14 @@ use crate::{
   },
   utils::{
     functions::{
-      append_attachments_to_content_opt, check_apub_id_valid_with_strictness, context_url,
-      generate_to, read_from_string_or_source_opt, verify_person_in_community, verify_visibility,
+      append_attachments_to_content_opt,
+      apub_timestamp_or_now,
+      check_apub_id_valid_with_strictness,
+      context_url,
+      generate_to,
+      read_from_string_or_source_opt,
+      verify_person_in_community,
+      verify_visibility,
     },
     markdown_links::{markdown_rewrite_remote_links_opt, to_local_url},
     mentions::collect_non_local_mentions,
@@ -22,7 +28,6 @@ use activitypub_federation::{
   traits::Object,
 };
 use anyhow::anyhow;
-use chrono::Utc;
 use html2text::{from_read_with_decorator, render::TrivialDecorator};
 use lemmy_api_utils::{
   context::LemmyContext,
@@ -307,7 +312,7 @@ impl Object for ApubPost {
     };
     form = plugin_hook_before("federated_post_before_receive", form).await?;
 
-    let timestamp = page.updated.or(page.published).unwrap_or_else(Utc::now);
+    let timestamp = apub_timestamp_or_now(page.published, page.updated);
     let post = Post::upsert_apub(&mut context.pool(), timestamp, &form).await?;
     ensure_post_site(
       &mut context.pool(),

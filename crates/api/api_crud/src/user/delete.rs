@@ -4,7 +4,7 @@ use lemmy_api_utils::{
   context::LemmyContext,
   plugins::{plugin_hook_after, plugin_hook_before},
   send_activity::{ActivityChannel, SendActivityData},
-  utils::purge_user_account,
+  utils::{check_totp_2fa_valid, purge_user_account},
 };
 use lemmy_db_schema::impls::password::verify_password;
 use lemmy_db_schema::source::{
@@ -36,6 +36,11 @@ pub async fn delete_account(
     };
   if !valid {
     return Err(LemmyErrorType::IncorrectLogin.into());
+  }
+
+  // Check the totp if enabled
+  if local_user_view.local_user.totp_2fa_enabled {
+    check_totp_2fa_valid(&local_user_view, &data.totp_2fa_token, context.hostname())?;
   }
 
   let mut form = DeleteUserForm {

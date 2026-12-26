@@ -410,11 +410,28 @@ pub struct CaptchaResponse {
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
 /// Changes your account password.
 pub struct ChangePassword {
-  pub new_password: SensitiveString,
-  pub new_password_verify: SensitiveString,
+  /// Your current password. Empty for oauth-only users.
   pub old_password: SensitiveString,
+  pub new_password: SensitiveString,
+  /// Password must match password_verify to be valid.
+  pub new_password_verify: SensitiveString,
+  /// A two-factor token, required if 2FA is enabled.
+  pub totp_2fa_token: Option<String>,
   /// If this is true the login is valid forever, otherwise it expires after one week.
   pub stay_logged_in: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+/// Change your account email. Send an empty string to remove it.
+pub struct ChangeEmail {
+  /// Your current password. Empty for oauth-only users.
+  pub old_password: SensitiveString,
+  /// A new email, or an empty string to remove your email.
+  pub email: SensitiveString,
+  /// A two-factor token, required if 2FA is enabled.
+  pub totp_2fa_token: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, Hash)]
@@ -423,6 +440,8 @@ pub struct ChangePassword {
 /// Delete your account.
 pub struct DeleteAccount {
   pub password: SensitiveString,
+  /// A two-factor token, required if 2FA is enabled.
+  pub totp_2fa_token: Option<String>,
   pub delete_content: bool,
 }
 
@@ -557,8 +576,6 @@ pub struct SaveUserSettings {
   pub interface_language: Option<String>,
   /// Your display name, which can contain strange characters, and does not need to be unique.
   pub display_name: Option<String>,
-  /// Your email.
-  pub email: Option<SensitiveString>,
   /// Your bio / info, in markdown.
   pub bio: Option<String>,
   /// Your matrix user id. Ex: @my_user:matrix.org
@@ -662,6 +679,8 @@ pub struct ScreenedIpView {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
 pub struct EditTotp {
+  /// Your current password. Empty for oauth-only users.
+  pub old_password: SensitiveString,
   pub totp_token: String,
   pub enabled: bool,
 }

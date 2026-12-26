@@ -312,7 +312,7 @@ pub(crate) mod tests {
     assert_eq!(person.name, "lanodan");
     assert!(!person.local);
     assert!(person.origin_local_site_id.is_none());
-    assert_eq!(context.request_count(), 1);
+    assert_eq!(context.request_count(), 2);
     assert_eq!(person.bio.as_ref().map(std::string::String::len), Some(735));
 
     test_data.delete(&mut context.pool()).await?;

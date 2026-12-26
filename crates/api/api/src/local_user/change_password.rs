@@ -5,7 +5,11 @@ use actix_web::{
 use lemmy_api_utils::{
   claims::Claims,
   context::LemmyContext,
-  utils::{check_local_user_banned_or_deleted, password_length_check},
+  utils::{
+    check_local_user_banned_or_deleted,
+    check_totp_2fa_valid,
+    password_length_check,
+  },
 };
 use lemmy_db_schema::{
   impls::password::verify_password,
@@ -39,15 +43,25 @@ pub async fn change_password(
   } else {
     data.old_password.is_empty()
   };
-
   if !valid {
     return Err(LemmyErrorType::IncorrectLogin.into());
   }
 
-  let local_user_id = local_user_view.local_user.id;
-  let new_password = data.new_password.clone();
-  let updated_local_user =
-    LocalUser::update_password(&mut context.pool(), local_user_id, &new_password).await?;
+  // Check the totp if enabled
+  if local_user_view.local_user.totp_2fa_enabled {
+    check_totp_2fa_valid(
+      &local_user_view,
+      &data.totp_2fa_token,
+      context.hostname(),
+    )?;
+  }
+
+  let updated_local_user = LocalUser::update_password(
+    &mut context.pool(),
+    local_user_view.local_user.id,
+    &data.new_password,
+  )
+  .await?;
 
   LoginToken::invalidate_all(&mut context.pool(), local_user_view.local_user.id).await?;
 

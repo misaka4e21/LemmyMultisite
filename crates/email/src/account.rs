@@ -173,3 +173,27 @@ pub fn send_email_verified_email(
   );
   Ok(())
 }
+
+/// Notify the previous email address that it was changed for this account
+pub fn notify_old_email_of_change(
+  user: &LocalUserView,
+  new_email: &str,
+  local_site: &LocalSite,
+  settings: &'static Settings,
+) -> LemmyResult<()> {
+  if let Some(old_email) = user.local_user.email.as_deref() {
+    let lang = user_language(&user.local_user);
+    let subject = lang.email_changed_subject(&user.person.name, &local_site.hostname);
+    let body = lang.email_changed_body(&user.person.name, &local_site.hostname, new_email);
+    send_email(
+      subject,
+      old_email.to_string().into(),
+      user.person.name.clone(),
+      body,
+      local_site.clone(),
+      settings,
+    );
+  }
+
+  Ok(())
+}

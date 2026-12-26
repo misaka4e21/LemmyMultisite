@@ -34,7 +34,7 @@ pub async fn delete_site_icon(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = SiteUpdateForm {
     icon: Some(None),
@@ -59,7 +59,7 @@ pub async fn delete_site_banner(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = SiteUpdateForm {
     banner: Some(None),
@@ -85,7 +85,7 @@ pub async fn delete_community_icon(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = CommunityUpdateForm {
     icon: Some(None),
@@ -111,7 +111,7 @@ pub async fn delete_community_banner(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = CommunityUpdateForm {
     banner: Some(None),
@@ -133,7 +133,7 @@ pub async fn delete_user_avatar(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = PersonUpdateForm {
     avatar: Some(None),
@@ -155,7 +155,7 @@ pub async fn delete_user_banner(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = PersonUpdateForm {
     banner: Some(None),

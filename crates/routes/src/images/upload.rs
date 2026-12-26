@@ -83,7 +83,7 @@ pub async fn upload_user_avatar(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = PersonUpdateForm {
     avatar: Some(Some(image.image_url.clone().into())),
@@ -111,7 +111,7 @@ pub async fn upload_user_banner(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = PersonUpdateForm {
     banner: Some(Some(image.image_url.clone().into())),
@@ -143,7 +143,7 @@ pub async fn upload_community_icon(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = CommunityUpdateForm {
     icon: Some(Some(image.image_url.clone().into())),
@@ -175,7 +175,7 @@ pub async fn upload_community_banner(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = CommunityUpdateForm {
     banner: Some(Some(image.image_url.clone().into())),
@@ -207,7 +207,7 @@ pub async fn upload_site_icon(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = SiteUpdateForm {
     icon: Some(Some(image.image_url.clone().into())),
@@ -240,7 +240,7 @@ pub async fn upload_site_banner(
     local_user_view.person.id,
     &context,
   )
-  .await?;
+  .await;
 
   let form = SiteUpdateForm {
     banner: Some(Some(image.image_url.clone().into())),

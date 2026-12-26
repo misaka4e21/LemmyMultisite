@@ -3,13 +3,12 @@ use actix_web::{
   http::Method,
   web::Data,
 };
-use diesel::NotFound;
 use http::HeaderValue;
 use lemmy_api_utils::{context::LemmyContext, request::delete_queued_image_alias};
 use lemmy_db_schema::source::media::MediaReference;
 use lemmy_db_schema_file::{PersonId, newtypes::LocalSiteId};
 use lemmy_diesel_utils::dburl::DbUrl;
-use lemmy_utils::{REQWEST_TIMEOUT, error::LemmyResult};
+use lemmy_utils::REQWEST_TIMEOUT;
 use reqwest_middleware::RequestBuilder;
 use url::Url;
 
@@ -57,37 +56,50 @@ pub(super) fn convert_header<'a>(
 }
 
 /// When adding a new avatar, banner or similar image, delete the old one.
+///
+/// Deletion is best-effort: errors are logged but do not block the new upload or
+/// the field update, so an already-removed or untracked old image is harmless.
 pub(super) async fn delete_old_image(
   old_image: &Option<DbUrl>,
   new_image: Option<&Url>,
   local_site_id: LocalSiteId,
   person_id: PersonId,
   context: &Data<LemmyContext>,
-) -> LemmyResult<()> {
-  if let Some(old_image) = old_image {
-    let old_alias = old_image.as_str().split('/').next_back().ok_or(NotFound)?;
-    if let Some(new_image) = new_image {
-      let new_alias = new_image
-        .path_segments()
-        .and_then(|mut segments| segments.next_back())
-        .ok_or(NotFound)?;
-      if old_alias == new_alias {
-        return Ok(());
-      }
-    }
-
-    let delete_object = MediaReference::delete_for_site_and_user(
-      &mut context.pool(),
-      old_alias,
-      local_site_id,
-      person_id,
-    )
-    .await?;
-    if delete_object {
-      delete_queued_image_alias(old_alias, context).await?;
+) {
+  let Some(old_image) = old_image else {
+    return;
+  };
+  let Some(old_alias) = old_image.as_str().split('/').next_back() else {
+    return;
+  };
+  if let Some(new_image) = new_image {
+    let new_alias = new_image
+      .path_segments()
+      .and_then(|mut segments| segments.next_back());
+    if new_alias == Some(old_alias) {
+      return;
     }
   }
-  Ok(())
+
+  match MediaReference::delete_for_site_and_user(
+    &mut context.pool(),
+    old_alias,
+    local_site_id,
+    person_id,
+  )
+  .await
+  {
+    Ok(delete_object) => {
+      if delete_object
+        && let Err(error) = delete_queued_image_alias(old_alias, context).await
+      {
+        tracing::warn!("failed to delete old image {old_alias}: {error}");
+      }
+    }
+    Err(error) => {
+      tracing::warn!("failed to remove old image reference {old_alias}: {error}");
+    }
+  }
 }
 
 #[cfg(test)]
